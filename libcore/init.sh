@@ -28,4 +28,7 @@ if [ ! -f "$GOPATH/bin/gomobile-matsuri" ]; then
     mv "$GOPATH/bin/gobind" "$GOPATH/bin/gobind-matsuri"
 fi
 
-PATH="$GOPATH/bin:$PATH" GOBIND=gobind-matsuri "$GOPATH/bin/gomobile-matsuri" init
+# gomobile-matsuri bind only requires $GOPATH/pkg/gomobile and gobind-matsuri.
+# Running `gomobile-matsuri init` invokes `go install golang.org/x/mobile/cmd/gobind@latest`,
+# which fails under Go 1.24.9 + GOTOOLCHAIN=local because upstream x/mobile requires Go >= 1.26.
+mkdir -p "$GOPATH/pkg/gomobile"
