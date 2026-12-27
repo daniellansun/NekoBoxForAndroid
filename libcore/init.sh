@@ -8,12 +8,15 @@ if [ -z "$GOPATH" ]; then
     GOPATH=$(go env GOPATH)
 fi
 
-# Install gomobile
+# Install gomobile (pinned; daniellansun/gomobile = MatsuriDayo master2 17d6af34
+# + relative local-replace paths + respect GOBIND in gomobile init)
+GOMOBILE_COMMIT=2004324e0b326bd3a96f3bdf7e93b8396bb90b00
 if [ ! -f "$GOPATH/bin/gomobile-matsuri" ]; then
     rm -rf gomobile
-    git clone https://github.com/MatsuriDayo/gomobile.git
+    git clone https://github.com/daniellansun/gomobile.git
     pushd gomobile
-    git checkout origin/master2
+    git checkout --detach "$GOMOBILE_COMMIT"
+    [ "$(git rev-parse HEAD)" = "$GOMOBILE_COMMIT" ]
     pushd cmd
     pushd gomobile
     go install -v
@@ -28,7 +31,4 @@ if [ ! -f "$GOPATH/bin/gomobile-matsuri" ]; then
     mv "$GOPATH/bin/gobind" "$GOPATH/bin/gobind-matsuri"
 fi
 
-# gomobile-matsuri bind only requires $GOPATH/pkg/gomobile and gobind-matsuri.
-# Running `gomobile-matsuri init` invokes `go install golang.org/x/mobile/cmd/gobind@latest`,
-# which fails under Go 1.24.9 + GOTOOLCHAIN=local because upstream x/mobile requires Go >= 1.26.
-mkdir -p "$GOPATH/pkg/gomobile"
+PATH="$GOPATH/bin:$PATH" GOBIND=gobind-matsuri "$GOPATH/bin/gomobile-matsuri" init
