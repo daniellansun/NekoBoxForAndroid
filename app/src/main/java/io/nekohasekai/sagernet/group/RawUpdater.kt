@@ -31,13 +31,27 @@ import org.ini4j.Ini
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import org.yaml.snakeyaml.TypeDescription
+import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.error.YAMLException
+import org.yaml.snakeyaml.nodes.Tag
 import java.io.StringReader
 
 @Suppress("EXPERIMENTAL_API_USAGE")
 object RawUpdater : GroupUpdater() {
+
+    private val VALID_XHTTP_MODES = setOf("auto", "packet-up", "stream-up", "stream-one")
+    private val IGNORED_OUTBOUND_TYPES = setOf("", "dns", "block", "direct", "selector", "urltest")
+
+    internal fun createSafeYaml(): Yaml {
+        val constructor = object : SafeConstructor(LoaderOptions()) {
+            init {
+                yamlConstructors[Tag("!str")] = yamlConstructors[Tag.STR]
+            }
+        }
+        return Yaml(constructor)
+    }
 
     @SuppressLint("Recycle")
     override suspend fun doUpdate(
@@ -118,12 +132,10 @@ object RawUpdater : GroupUpdater() {
                 val proxy = Protocols.Deduplication(_proxy, _proxy.javaClass.toString())
                 if (!uniqueProxies.add(proxy)) {
                     val index = uniqueProxies.indexOf(proxy)
-                    if (uniqueNames.containsKey(proxy)) {
-                        val name = uniqueNames[proxy]!!.replace(" ($index)", "")
-                        if (name.isNotBlank()) {
-                            duplicate.add("$name ($index)")
-                            uniqueNames[proxy] = ""
-                        }
+                    val name = uniqueNames.getValue(proxy).replace(" ($index)", "")
+                    if (name.isNotBlank()) {
+                        duplicate.add("$name ($index)")
+                        uniqueNames[proxy] = ""
                     }
                     duplicate.add(_proxy.displayName() + " ($index)")
                 } else {
@@ -256,9 +268,8 @@ object RawUpdater : GroupUpdater() {
 
             try {
 
-                val yaml = Yaml().apply {
-                    addTypeDescription(TypeDescription(String::class.java, "str"))
-                }.loadAs(text, Map::class.java)
+                val yaml = createSafeYaml().load<Any?>(text) as? Map<String, Any?>
+                    ?: throw YAMLException("Expected YAML mapping")
 
                 val globalClientFingerprint = yaml["global-client-fingerprint"]?.toString() ?: ""
 
@@ -308,7 +319,7 @@ object RawUpdater : GroupUpdater() {
                                         ssPlugin.apply {
                                             add("v2ray-plugin")
                                             add("mode=" + (opts["mode"]?.toString() ?: ""))
-                                            if (opts["mode"]?.toString() == "true") add("tls")
+                                            if (opts["tls"]?.toString() == "true") add("tls")
                                             add("host=" + (opts["host"]?.toString() ?: ""))
                                             add("path=" + (opts["path"]?.toString() ?: ""))
                                             if (opts["mux"]?.toString() == "true") add("mux=8")
@@ -331,8 +342,8 @@ object RawUpdater : GroupUpdater() {
                                 for (opt in proxy) {
                                     if (opt.value == null) continue
                                     when (opt.key) {
-                                        "name" -> name = opt.value.toString()
                                         "server" -> serverAddress = opt.value as String
+                                        "name" -> name = opt.value.toString()
                                         "port" -> serverPort = opt.value.toString().toInt()
                                         "cipher" -> method = clashCipher(opt.value as String)
                                         "password" -> password = opt.value.toString()
@@ -353,11 +364,9 @@ object RawUpdater : GroupUpdater() {
                                     packetEncoding = 2 // clash meta default XUDP
                                 }
 
-                                "trojan" -> TrojanBean().apply {
+                                else -> TrojanBean().apply {
                                     security = "tls"
                                 }
-
-                                else -> error("impossible")
                             }
 
                             bean.serverAddress = proxy["server"]?.toString() ?: continue
@@ -518,9 +527,9 @@ object RawUpdater : GroupUpdater() {
                                                 bean.path = it
                                             }
                                             xhttpOpts["mode"]?.toString()?.let {
-                                                bean.xhttpMode = when (it) {
-                                                    "auto", "packet-up", "stream-up", "stream-one" -> it
-                                                    "" -> "auto"
+                                                bean.xhttpMode = when {
+                                                    it.isEmpty() -> "auto"
+                                                    it in VALID_XHTTP_MODES -> it
                                                     else -> bean.xhttpMode
                                                 }
                                             }
@@ -610,11 +619,11 @@ object RawUpdater : GroupUpdater() {
                                     "smux" -> (opt.value as? Map<String, Any?>)?.also {
                                         for (smuxOpt in it) {
                                             when (smuxOpt.key) {
-                                                "enabled" -> bean.enableMux =
-                                                    smuxOpt.value.toString() == "true"
-
                                                 "max-streams" -> bean.muxConcurrency =
                                                     smuxOpt.value.toString().toInt()
+
+                                                "enabled" -> bean.enableMux =
+                                                    smuxOpt.value.toString() == "true"
 
                                                 "padding" -> bean.muxPadding =
                                                     smuxOpt.value.toString() == "true"
@@ -694,7 +703,7 @@ object RawUpdater : GroupUpdater() {
                                             } else {
                                                 ipv6Value
                                             }
-                                            if (localAddress.isNullOrEmpty()) {
+                                            if (localAddress == null) {
                                                 localAddress = processedIPv6Value
                                             } else {
                                                 localAddress += "\n$processedIPv6Value"
@@ -817,8 +826,8 @@ object RawUpdater : GroupUpdater() {
                             for (opt in proxy) {
                                 if (opt.value == null) continue
                                 when (opt.key.replace("_", "-")) {
-                                    "name" -> bean.name = opt.value.toString()
                                     "server" -> bean.serverAddress = opt.value.toString()
+                                    "name" -> bean.name = opt.value.toString()
                                     "ip" -> ip = opt.value.toString()
                                     "port" -> bean.serverPort = opt.value.toString().toInt()
 
@@ -855,10 +864,10 @@ object RawUpdater : GroupUpdater() {
                                 }
                             }
                             if (ip.isNotBlank()) {
-                                bean.serverAddress = ip
                                 if (bean.sni.isNullOrBlank() && !bean.serverAddress.isNullOrBlank() && !bean.serverAddress.isIpAddress()) {
                                     bean.sni = bean.serverAddress
                                 }
+                                bean.serverAddress = ip
                             }
                             proxies.add(bean)
                         }
@@ -875,13 +884,13 @@ object RawUpdater : GroupUpdater() {
                     it.initializeDefaultValues()
                     if (it is StandardV2RayBean) {
                         // 1. SNI
-                        if (it.isTLS() && it.sni.isNullOrBlank() && !it.host.isNullOrBlank() && !it.host.isIpAddress()) {
+                        if (it.isTLS() && it.sni.isBlank() && it.host.isNotBlank() && !it.host.isIpAddress()) {
                             it.sni = it.host
                         }
                         // 2. globalClientFingerprint
-                        if (!it.realityPubKey.isNullOrBlank() && it.utlsFingerprint.isNullOrBlank()) {
+                        if (it.realityPubKey.isNotBlank() && it.utlsFingerprint.isBlank()) {
                             it.utlsFingerprint = globalClientFingerprint
-                            if (it.utlsFingerprint.isNullOrBlank()) it.utlsFingerprint = "chrome"
+                            if (it.utlsFingerprint.isBlank()) it.utlsFingerprint = "chrome"
                         }
                     }
                 }
@@ -938,12 +947,12 @@ object RawUpdater : GroupUpdater() {
         val iface = ini["Interface"] ?: error("Missing 'Interface' selection")
         val bean = WireGuardBean().applyDefaultValues()
         val localAddresses = iface.getAll("Address")
-        if (localAddresses.isNullOrEmpty()) error("Empty address in 'Interface' selection")
+            ?: error("Empty address in 'Interface' selection")
         bean.localAddress = localAddresses.flatMap { it.split(",") }.joinToString("\n")
         bean.privateKey = iface["PrivateKey"]
         bean.mtu = iface["MTU"]?.toIntOrNull()
         val peers = ini.getAll("Peer")
-        if (peers.isNullOrEmpty()) error("Missing 'Peer' selections")
+            ?: error("Missing 'Peer' selections")
         val beans = mutableListOf<WireGuardBean>()
         for (peer in peers) {
             val endpoint = peer["Endpoint"]
@@ -988,9 +997,7 @@ object RawUpdater : GroupUpdater() {
                         .filterIsInstance<JSONObject>()
                         .mapNotNull {
                             val ty = it.getStr("type")
-                            if (ty == null || ty == "" ||
-                                ty == "dns" || ty == "block" || ty == "direct" || ty == "selector" || ty == "urltest"
-                            ) {
+                            if (ty == null || ty in IGNORED_OUTBOUND_TYPES) {
                                 null
                             } else {
                                 it

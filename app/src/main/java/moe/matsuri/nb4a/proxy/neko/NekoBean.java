@@ -31,7 +31,7 @@ public class NekoBean extends AbstractBean {
         super.serialize(output);
         output.writeString(plgId);
         output.writeString(protocolId);
-        output.writeString(sharedStorage.toString());
+        output.writeString(sharedStorage != null ? sharedStorage.toString() : "{}");
     }
 
     @Override

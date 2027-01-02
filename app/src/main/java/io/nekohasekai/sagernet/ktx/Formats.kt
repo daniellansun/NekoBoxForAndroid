@@ -39,13 +39,15 @@ inline fun <reified T : Any> JSONArray.filterIsInstance(): List<T> {
     return list
 }
 
-inline fun JSONArray.forEach(action: (Int, Any) -> Unit) {
+internal fun JSONArray.filterStrings(): List<String> = filterIsInstance()
+
+fun JSONArray.forEach(action: (Int, Any) -> Unit) {
     for (i in 0 until this.length()) {
         action(i, this[i])
     }
 }
 
-inline fun JSONObject.forEach(action: (String, Any) -> Unit) {
+fun JSONObject.forEach(action: (String, Any) -> Unit) {
     for (k in this.keys()) {
         action(k, this.get(k))
     }
@@ -57,11 +59,7 @@ fun isJsonObjectValid(j: Any): Boolean {
     try {
         JSONObject(j as String)
     } catch (ex: JSONException) {
-        try {
-            JSONArray(j)
-        } catch (ex1: JSONException) {
-            return false
-        }
+        return false
     }
     return true
 }

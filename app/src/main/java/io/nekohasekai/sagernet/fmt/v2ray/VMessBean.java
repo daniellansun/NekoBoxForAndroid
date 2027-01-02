@@ -19,7 +19,7 @@ public class VMessBean extends StandardV2RayBean {
         
         if (alterId == -1) {
             encryption = JavaUtil.isNotBlank(encryption) ? encryption : "";
-        } else if (!isVLESS()) {
+        } else {
             encryption = JavaUtil.isNotBlank(encryption) ? encryption : "auto";
         }
     }

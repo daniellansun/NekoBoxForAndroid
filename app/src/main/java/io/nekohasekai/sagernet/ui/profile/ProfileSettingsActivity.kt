@@ -40,6 +40,7 @@ import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.ui.ThemedActivity
 import io.nekohasekai.sagernet.widget.ListListener
+import kotlinx.coroutines.Job
 import kotlinx.parcelize.Parcelize
 import kotlin.properties.Delegates
 
@@ -52,8 +53,9 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
             setTitle(R.string.unsaved_changes_prompt)
             setPositiveButton(R.string.yes) { _, _ ->
-                runOnDefaultDispatcher {
-                    (requireActivity() as ProfileSettingsActivity<*>).saveAndExit()
+                val host = requireActivity() as ProfileSettingsActivity<*>
+                host.pendingJob = runOnDefaultDispatcher {
+                    host.saveAndExit()
                 }
             }
             setNegativeButton(R.string.no) { _, _ ->
@@ -69,10 +71,11 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
             setTitle(R.string.delete_confirm_prompt)
             setPositiveButton(R.string.yes) { _, _ ->
-                runOnDefaultDispatcher {
+                val host = requireActivity() as ProfileSettingsActivity<*>
+                host.pendingJob = runOnDefaultDispatcher {
                     ProfileManager.deleteProfile(arg.groupId, arg.profileId)
                 }
-                requireActivity().finish()
+                host.finish()
             }
             setNegativeButton(R.string.no, null)
         }
@@ -89,6 +92,7 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
 
     val proxyEntity by lazy { SagerDatabase.proxyDao.getById(DataStore.editingId) }
     protected var isSubscription by Delegates.notNull<Boolean>()
+    internal var pendingJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,11 +103,11 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
         }
 
+        isSubscription = intent.getBooleanExtra(EXTRA_IS_SUBSCRIPTION, false)
         if (savedInstanceState == null) {
             val editingId = intent.getLongExtra(EXTRA_PROFILE_ID, 0L)
-            isSubscription = intent.getBooleanExtra(EXTRA_IS_SUBSCRIPTION, false)
             DataStore.editingId = editingId
-            runOnDefaultDispatcher {
+            pendingJob = runOnDefaultDispatcher {
                 if (editingId == 0L) {
                     DataStore.editingGroup = DataStore.selectedGroupForImport()
                     createEntity().applyDefaultValues().init()
@@ -154,21 +158,21 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.profile_config_menu, menu)
-        menu.findItem(R.id.action_move)?.apply {
+        menu.findItem(R.id.action_move)!!.apply {
             if (DataStore.editingId != 0L // not new profile
                 && SagerDatabase.groupDao.getById(DataStore.editingGroup)?.type == GroupType.BASIC // not in subscription group
                 && SagerDatabase.groupDao.allGroups()
                     .filter { it.type == GroupType.BASIC }.size > 1 // have other basic group
             ) isVisible = true
         }
-        menu.findItem(R.id.action_create_shortcut)?.apply {
+        menu.findItem(R.id.action_create_shortcut)!!.apply {
             if (Build.VERSION.SDK_INT >= 26 && DataStore.editingId != 0L) {
                 isVisible = true // not new profile
             }
         }
         // shared menu item
-        menu.findItem(R.id.action_custom_outbound_json)?.isVisible = true
-        menu.findItem(R.id.action_custom_config_json)?.isVisible = true
+        menu.findItem(R.id.action_custom_outbound_json)!!.isVisible = true
+        menu.findItem(R.id.action_custom_config_json)!!.isVisible = true
         return true
     }
 
@@ -273,8 +277,10 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
             }
 
             R.id.action_apply -> {
-                runOnDefaultDispatcher {
-                    activity?.saveAndExit()
+                activity?.let { host ->
+                    host.pendingJob = runOnDefaultDispatcher {
+                        host.saveAndExit()
+                    }
                 }
                 true
             }
@@ -313,7 +319,7 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
 
             R.id.action_create_shortcut -> {
                 val activity = requireActivity() as ProfileSettingsActivity<*>
-                val ent = activity.proxyEntity!!
+                val ent = activity.proxyEntity ?: return true
                 val shortcut = ShortcutInfoCompat.Builder(activity, "shortcut-profile-${ent.id}")
                     .setShortLabel(ent.displayName())
                     .setLongLabel(ent.displayName())
@@ -332,8 +338,8 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
 
             R.id.action_move -> {
                 val activity = requireActivity() as ProfileSettingsActivity<*>
+                val ent = activity.proxyEntity ?: return true
                 val view = LinearLayout(context).apply {
-                    val ent = activity.proxyEntity!!
                     orientation = LinearLayout.VERTICAL
 
                     SagerDatabase.groupDao.allGroups()
@@ -345,7 +351,7 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
                                 groupName.text = group.displayName()
                                 groupUpdate.text = getString(R.string.move)
                                 groupUpdate.setOnClickListener {
-                                    runOnDefaultDispatcher {
+                                    activity.pendingJob = runOnDefaultDispatcher {
                                         val oldGroupId = ent.groupId
                                         val newGroupId = group.id
                                         ent.groupId = newGroupId

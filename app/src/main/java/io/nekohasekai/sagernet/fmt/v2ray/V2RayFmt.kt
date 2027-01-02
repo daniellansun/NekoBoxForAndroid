@@ -1,6 +1,5 @@
 package io.nekohasekai.sagernet.fmt.v2ray
 
-import android.text.TextUtils
 import com.google.gson.Gson
 import io.nekohasekai.sagernet.fmt.configSource
 import io.nekohasekai.sagernet.fmt.http.HttpBean
@@ -317,7 +316,7 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
 }
 
 // 不确定是谁的格式
-private fun tryResolveVmess4Kitsunebi(server: String): VMessBean {
+internal fun tryResolveVmess4Kitsunebi(server: String): VMessBean {
     // vmess://YXV0bzo1YWY1ZDBlYy02ZWEwLTNjNDMtOTNkYi1jYTMwMDg1MDNiZGJAMTgzLjIzMi41Ni4xNjE6MTIwMg
     // ?remarks=*%F0%9F%87%AF%F0%9F%87%B5JP%20-355%20TG@moon365free&obfsParam=%7B%22Host%22:%22183.232.56.161%22%7D&path=/v2ray&obfs=websocket&alterId=0
 
@@ -334,7 +333,7 @@ private fun tryResolveVmess4Kitsunebi(server: String): VMessBean {
     }
     val arr21 = arr1[0].split(':')
     val arr22 = arr1[1].split(':')
-    if (arr21.count() != 2) {
+    if (arr21.count() != 2 || arr22.count() != 2) {
         throw IllegalStateException("invalid kitsunebi format")
     }
 
@@ -367,6 +366,8 @@ private fun tryResolveVmess4Kitsunebi(server: String): VMessBean {
     }
 }
 
+private fun isEmpty(value: String?): Boolean = value == null || value.isEmpty()
+
 // SagerNet's
 // Do not support some format and then throw exception
 fun parseV2RayN(link: String): VMessBean {
@@ -378,10 +379,11 @@ fun parseV2RayN(link: String): VMessBean {
     val vmessQRCode = Gson().fromJson(result, VmessQRCode::class.java)
 
     // Although VmessQRCode fields are non null, looks like Gson may still create null fields
-    if (TextUtils.isEmpty(vmessQRCode.add)
-        || TextUtils.isEmpty(vmessQRCode.port)
-        || TextUtils.isEmpty(vmessQRCode.id)
-        || TextUtils.isEmpty(vmessQRCode.net)
+    if (vmessQRCode == null
+        || isEmpty(vmessQRCode.add)
+        || isEmpty(vmessQRCode.port)
+        || isEmpty(vmessQRCode.id)
+        || isEmpty(vmessQRCode.net)
     ) {
         throw Exception("invalid VmessQRCode")
     }
@@ -435,13 +437,12 @@ private fun parseCsvVMess(csv: String): VMessBean {
             it.startsWith("tls-host=") -> bean.host = it.substringAfter("=")
             it.startsWith("obfs=") -> bean.type = it.substringAfter("=")
             it.startsWith("obfs-path=") || it.contains("Host:") -> {
-                runCatching {
+                if (it.contains("obfs-path=\"")) {
                     bean.path = it.substringAfter("obfs-path=\"").substringBefore("\"obfs")
                 }
-                runCatching {
+                if (it.contains("Host:")) {
                     bean.host = it.substringAfter("Host:").substringBefore("[")
                 }
-
             }
 
         }

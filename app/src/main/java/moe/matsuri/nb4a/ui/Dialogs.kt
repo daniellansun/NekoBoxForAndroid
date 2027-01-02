@@ -30,9 +30,13 @@ object Dialogs {
                 .setMessage(message)
                 .setCancelable(true)
                 .show()
-            dialog.findViewById<TextView>(android.R.id.message)?.apply {
-                setTextIsSelectable(true)
-            }
+            applyMessageSelectable(dialog)
+        }
+    }
+
+    internal fun applyMessageSelectable(dialog: androidx.appcompat.app.AlertDialog) {
+        dialog.findViewById<TextView>(android.R.id.message)?.apply {
+            setTextIsSelectable(true)
         }
     }
 }

@@ -42,8 +42,9 @@ public class SSHBean extends AbstractBean {
         output.writeInt(0);
         super.serialize(output);
         output.writeString(username);
-        output.writeInt(authType);
-        switch (authType) {
+        int effectiveAuthType = authType != null ? authType : AUTH_TYPE_PASSWORD;
+        output.writeInt(effectiveAuthType);
+        switch (effectiveAuthType) {
             case AUTH_TYPE_NONE:
                 break;
             case AUTH_TYPE_PASSWORD:

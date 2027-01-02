@@ -113,7 +113,8 @@ object DataStore : OnPreferenceDataStoreChangeListener {
         val current = currentGroup()
         if (current.type == GroupType.BASIC) return current.id
         val groups = groupDirectory.allGroups()
-        return groups.find { it.type == GroupType.BASIC }!!.id
+        return groups.find { it.type == GroupType.BASIC }?.id
+            ?: groupDirectory.createGroup(ProxyGroup(ungrouped = true))
     }
 
     var appTLSVersion by stringPref(::configPrefs, Key.APP_TLS_VERSION)

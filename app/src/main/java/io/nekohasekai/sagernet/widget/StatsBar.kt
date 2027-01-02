@@ -307,38 +307,44 @@ class StatsBar @JvmOverloads constructor(
         }"
     }
 
+    internal var testConnectionJob: Job? = null
+        private set
+
     fun testConnection() {
         val activity = context as MainActivity
         isEnabled = false
         setStatus(app.getText(R.string.connection_test_testing))
-        runOnDefaultDispatcher {
-            try {
-                val elapsed = activity.urlTest()
-                onMainDispatcher {
-                    isEnabled = true
-                    setStatus(
-                        app.getString(
-                            if (DataStore.connectionTestURL.startsWith("https://")) {
-                                R.string.connection_test_available
-                            } else {
-                                R.string.connection_test_available_http
-                            }, elapsed
-                        )
+        testConnectionJob = runOnDefaultDispatcher {
+            runTestConnection(activity)
+        }
+    }
+
+    internal suspend fun runTestConnection(activity: MainActivity) {
+        try {
+            val elapsed = activity.urlTest()
+            onMainDispatcher {
+                isEnabled = true
+                setStatus(
+                    app.getString(
+                        if (DataStore.connectionTestURL.startsWith("https://")) {
+                            R.string.connection_test_available
+                        } else {
+                            R.string.connection_test_available_http
+                        }, elapsed
                     )
-                }
+                )
+            }
+        } catch (e: Exception) {
+            Logs.w(e.toString())
+            onMainDispatcher {
+                isEnabled = true
+                setStatus(app.getText(R.string.connection_test_testing))
 
-            } catch (e: Exception) {
-                Logs.w(e.toString())
-                onMainDispatcher {
-                    isEnabled = true
-                    setStatus(app.getText(R.string.connection_test_testing))
-
-                    activity.snackbar(
-                        app.getString(
-                            R.string.connection_test_error, e.readableMessage
-                        )
-                    ).show()
-                }
+                activity.snackbar(
+                    app.getString(
+                        R.string.connection_test_error, e.readableMessage
+                    )
+                ).show()
             }
         }
     }

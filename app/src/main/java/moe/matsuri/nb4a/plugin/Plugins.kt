@@ -21,8 +21,7 @@ object Plugins {
     const val METADATA_KEY_EXECUTABLE_PATH = "io.nekohasekai.sagernet.plugin.executable_path"
 
     fun isExe(pkg: PackageInfo): Boolean {
-        if (pkg.providers?.isEmpty() == true) return false
-        val provider = pkg.providers?.get(0) ?: return false
+        val provider = pkg.providers?.firstOrNull() ?: return false
         val auth = provider.authority ?: return false
         return auth.startsWith(AUTHORITIES_PREFIX_SEKAI_EXE)
                 || auth.startsWith(AUTHORITIES_PREFIX_NEKO_EXE)
@@ -72,7 +71,7 @@ object Plugins {
 
         if (providers.size > 1) {
             val prefer = providers.filter {
-                it.authority.startsWith(preferExePrefix())
+                it.authority != null && it.authority.startsWith(preferExePrefix())
             }
             if (prefer.size == 1) providers = prefer
         }
@@ -88,10 +87,9 @@ object Plugins {
 
     private fun getExtPluginNew(pluginId: String): List<ProviderInfo> {
         PackageCache.awaitLoadSync()
-        val pkgs = PackageCache.installedPluginPackages
-            .map { it.value }
-            .filter { it.providers?.get(0)?.loadString(METADATA_KEY_ID) == pluginId }
-        return pkgs.mapNotNull { it.providers?.get(0) }
+        return PackageCache.installedPluginPackages.values
+            .mapNotNull { it.providers?.firstOrNull() }
+            .filter { it.loadString(METADATA_KEY_ID) == pluginId }
     }
 
     private fun buildUri(id: String, auth: String) = Uri.Builder()

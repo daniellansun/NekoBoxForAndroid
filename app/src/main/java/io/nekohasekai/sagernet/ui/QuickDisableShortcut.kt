@@ -33,17 +33,21 @@ import io.nekohasekai.sagernet.bg.SagerConnection
 class QuickDisableShortcut : Activity(), SagerConnection.Callback {
     private val connection = SagerConnection(SagerConnection.CONNECTION_ID_SHORTCUT)
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        connection.connect(this, this)
+    internal fun reportShortcutUsed(sm: ShortcutManager?) {
         if (Build.VERSION.SDK_INT >= 25) {
-            getSystemService<ShortcutManager>()!!.reportShortcutUsed("disable")
+            sm?.reportShortcutUsed("disable")
         }
     }
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        connection.connect(this, this)
+        reportShortcutUsed(getSystemService())
+    }
+
     override fun onServiceConnected(service: ISagerNetService) {
-        val state = BaseService.State.values()[service.state]
-        if (state.canStop) {
+        val state = BaseService.State.values().getOrNull(service.state)
+        if (state?.canStop == true) {
             SagerNet.stopService()
         }
         finish()

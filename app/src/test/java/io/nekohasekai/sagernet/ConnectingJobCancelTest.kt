@@ -23,6 +23,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -40,7 +41,7 @@ class ConnectingJobCancelTest {
         BaseService.Interface.connectPause = null
         val service = DataStore.baseService
         if (service != null && service.data.state.canStop) {
-            runCatching { service.stopRunner(false, "test cleanup") }
+            service.stopRunner(false, "test cleanup")
             idleMain()
         }
         DataStore.baseService = null
@@ -127,10 +128,13 @@ class ConnectingJobCancelTest {
 
     private fun idleUntil(ready: () -> Boolean) {
         if (ready()) return
-        repeat(50) {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline) {
             idleMain()
             if (ready()) return
-            Thread.sleep(20)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+            Thread.yield()
         }
+        assertTrue("Timed out waiting for service stop state", ready())
     }
 }

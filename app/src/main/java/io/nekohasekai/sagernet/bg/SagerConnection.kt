@@ -157,7 +157,6 @@ class SagerConnection(
     fun connect(context: Context, callback: Callback?) {
         if (connectionActive) return
         connectionActive = true
-        check(this.callback == null)
         this.callback = callback
         val intent = Intent(context, serviceClass).setAction(Action.SERVICE)
         context.bindService(intent, this, Context.BIND_AUTO_CREATE)

@@ -1,6 +1,6 @@
 package io.nekohasekai.sagernet.bg.proto
 
-import io.nekohasekai.sagernet.BuildConfig
+import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.bg.GuardedProcessPool
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.fmt.buildConfig
@@ -16,6 +16,11 @@ import kotlin.coroutines.suspendCoroutine
 class TestInstance(profile: ProxyEntity, val link: String, private val timeout: Int) :
     BoxInstance(profile) {
 
+    companion object {
+        @Volatile
+        internal var pluginStartDelayMs = 500L
+    }
+
     suspend fun doTest(): Int {
         return suspendCoroutine { c ->
             processes = GuardedProcessPool {
@@ -23,18 +28,18 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout: 
                 c.tryResumeWithException(it)
             }
             runOnDefaultDispatcher {
-                use {
-                    try {
-                        init()
-                        launch()
-                        if (processes.processCount > 0) {
-                            // wait for plugin start
-                            delay(500)
-                        }
-                        c.tryResume(Libcore.urlTest(box, link, timeout))
-                    } catch (e: Exception) {
-                        c.tryResumeWithException(e)
+                try {
+                    init()
+                    launch()
+                    if (processes.processCount > 0) {
+                        // wait for plugin start
+                        delay(pluginStartDelayMs)
                     }
+                    c.tryResume(Libcore.urlTest(box, link, timeout))
+                } catch (e: Exception) {
+                    c.tryResumeWithException(e)
+                } finally {
+                    close()
                 }
             }
         }
@@ -46,7 +51,7 @@ class TestInstance(profile: ProxyEntity, val link: String, private val timeout: 
 
     override suspend fun loadConfig() {
         // don't call destroyAllJsi here
-        if (BuildConfig.DEBUG) Logs.d(config.config)
+        if (SagerNet.isDebugBuild) Logs.d(config.config)
         box = Libcore.newSingBoxInstance(config.config, LocalResolverImpl)
     }
 

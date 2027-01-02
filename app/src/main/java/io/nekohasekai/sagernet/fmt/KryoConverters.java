@@ -36,6 +36,9 @@ import moe.matsuri.nb4a.utils.JavaUtil;
 
 public class KryoConverters {
 
+    private KryoConverters() {
+    }
+
     private static final byte[] NULL = new byte[0];
 
     @TypeConverter

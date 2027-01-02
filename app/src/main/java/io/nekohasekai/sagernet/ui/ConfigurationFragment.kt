@@ -127,6 +127,7 @@ import moe.matsuri.nb4a.ui.ConnectionTestNotification
 import moe.matsuri.nb4a.utils.Util
 import libcore.Libcore
 import okhttp3.internal.closeQuietly
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URLDecoder
@@ -158,6 +159,18 @@ class ConfigurationFragment @JvmOverloads constructor(
     lateinit var groupPager: ViewPager2
 
     val alwaysShowAddress by lazy { DataStore.alwaysShowAddress }
+    internal var pendingJob: Job? = null
+        private set
+    internal var lastTestDialog: TestDialog? = null
+        private set
+    @JvmField
+    internal var globalModeDelayFn: suspend (Long) -> Unit = { delay(it) }
+    @JvmField
+    internal var globalModeReloadAction: () -> Unit = { SagerNet.reloadService() }
+    @JvmField
+    internal var httpClientFactory: () -> libcore.HTTPClient = Libcore::newHttpClient
+    @JvmField
+    internal var isTvProvider: () -> Boolean = { SagerNet.isTv }
 
     @Volatile
     private var selectedProxySnapshot = selectedItem?.id ?: 0L
@@ -176,7 +189,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private val profileStateRequests = Channel<Long>(Channel.CONFLATED)
     private val profileStateGeneration = AtomicLong()
-    private val profileStateInitialized = CompletableDeferred<Unit>()
+    internal val profileStateInitialized = CompletableDeferred<Unit>()
 
     fun refreshProfileState() {
         lifecycleScope.launch(Dispatchers.Main.immediate) {
@@ -262,7 +275,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun isCurrentProfile(profileId: Long) = currentProfileSnapshot == profileId
 
-    private fun isCurrentGroupPagerAdapter(candidate: GroupPagerAdapter): Boolean {
+    internal fun isCurrentGroupPagerAdapter(candidate: GroupPagerAdapter): Boolean {
         return ::adapter.isInitialized && adapter === candidate
     }
 
@@ -329,7 +342,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         if (!select) {
             toolbar.inflateMenu(R.menu.add_profile_menu)
-            toolbar.menu.findItem(R.id.action_global_mode)?.isChecked = DataStore.globalMode
+            toolbar.menu.findItem(R.id.action_global_mode)!!.isChecked = DataStore.globalMode
             toolbar.setOnMenuItemClickListener(this)
         } else {
             toolbar.setTitle(titleRes)
@@ -361,9 +374,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         groupPager.offscreenPageLimit = 2
 
         TabLayoutMediator(tabLayout, groupPager) { tab, position ->
-            if (adapter.groupList.size > position) {
-                tab.text = adapter.groupList[position].displayName()
-            }
+            tab.text = adapter.groupList[position].displayName()
             tab.view.setOnLongClickListener { // clear toast
                 true
             }
@@ -407,7 +418,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
-        runOnMainDispatcher {
+        pendingJob = runOnMainDispatcher {
             // editingGroup
             if (key == Key.PROFILE_GROUP) {
                 val targetId = DataStore.editingGroup
@@ -426,6 +437,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onDestroy() {
         DataStore.profileCacheStore.unregisterChangeListener(this)
+        profileStateRequests.close()
 
         if (::adapter.isInitialized) {
             GroupManager.removeListener(adapter)
@@ -445,46 +457,53 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private val importFile =
         registerForActivityResult(ActivityResultContracts.GetContent()) { file ->
-            if (file != null) runOnDefaultDispatcher {
-                try {
-                    val fileName =
-                        requireContext().contentResolver.query(file, null, null, null, null)
-                            ?.use { cursor ->
-                                cursor.moveToFirst()
-                                cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)
-                                    .let(cursor::getString)
+            if (file != null) {
+                pendingJob = runOnDefaultDispatcher {
+                    try {
+                        val fileName =
+                            requireContext().contentResolver.query(file, null, null, null, null)
+                                ?.use { cursor ->
+                                    if (cursor.moveToFirst()) {
+                                        val nameIndex =
+                                            cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                        if (nameIndex >= 0) cursor.getString(nameIndex) else null
+                                    } else {
+                                        null
+                                    }
+                                }
+                        val proxies = mutableListOf<AbstractBean>()
+                        if (fileName != null && fileName.endsWith(".zip")) {
+                            // try parse wireguard zip
+                            ZipInputStream(
+                                requireContext().contentResolver.openInputStream(file)!!
+                            ).use { zip ->
+                                while (true) {
+                                    val entry = zip.nextEntry ?: break
+                                    if (entry.isDirectory) continue
+                                    val fileText = zip.reader().readText()
+                                    RawUpdater.parseRaw(fileText, entry.name)
+                                        ?.let { pl -> proxies.addAll(pl) }
+                                    zip.closeEntry()
+                                }
                             }
-                    val proxies = mutableListOf<AbstractBean>()
-                    if (fileName != null && fileName.endsWith(".zip")) {
-                        // try parse wireguard zip
-                        val zip =
-                            ZipInputStream(requireContext().contentResolver.openInputStream(file)!!)
-                        while (true) {
-                            val entry = zip.nextEntry ?: break
-                            if (entry.isDirectory) continue
-                            val fileText = zip.bufferedReader().readText()
-                            RawUpdater.parseRaw(fileText, entry.name)
+                        } else {
+                            val fileText =
+                                requireContext().contentResolver.openInputStream(file)!!.use {
+                                    it.reader().readText()
+                                }
+                            RawUpdater.parseRaw(fileText, fileName ?: "")
                                 ?.let { pl -> proxies.addAll(pl) }
-                            zip.closeEntry()
                         }
-                        zip.closeQuietly()
-                    } else {
-                        val fileText =
-                            requireContext().contentResolver.openInputStream(file)!!.use {
-                                it.bufferedReader().readText()
-                            }
-                        RawUpdater.parseRaw(fileText, fileName ?: "")
-                            ?.let { pl -> proxies.addAll(pl) }
-                    }
-                    if (proxies.isEmpty()) onMainDispatcher {
-                        snackbar(getString(R.string.no_proxies_found_in_file)).show()
-                    } else import(proxies)
-                } catch (e: SubscriptionFoundException) {
-                    (requireActivity() as MainActivity).importSubscription(e.link.toUri())
-                } catch (e: Exception) {
-                    Logs.w(e)
-                    onMainDispatcher {
-                        snackbar(e.readableMessage).show()
+                        if (proxies.isEmpty()) onMainDispatcher {
+                            snackbar(getString(R.string.no_proxies_found_in_file)).show()
+                        } else import(proxies)
+                    } catch (e: SubscriptionFoundException) {
+                        (requireActivity() as MainActivity).importSubscription(e.link.toUri())
+                    } catch (e: Exception) {
+                        Logs.w(e)
+                        onMainDispatcher {
+                            snackbar(e.readableMessage).show()
+                        }
                     }
                 }
             }
@@ -506,9 +525,9 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     }
 
-    private fun fetchAirportName(link: String): String? {
+    internal fun fetchAirportName(link: String): String? {
         if (!link.startsWith("http")) return null
-        val client = Libcore.newHttpClient().apply {
+        val client = httpClientFactory().apply {
             trySocks5(
                 DataStore.mixedPort,
                 DataStore.mixedInboundUser,
@@ -544,14 +563,14 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    private fun parseContentDisposition(header: String): String {
+    internal fun parseContentDisposition(header: String): String {
         if (header.isBlank()) return ""
         val decoded = Util.decodeFilename(header).trim()
         if (decoded.isNotBlank()) return decoded
         return Regex("filename=\"?([^\";]+)\"?").find(header)?.groupValues?.get(1)?.trim() ?: ""
     }
 
-    private fun decodeProfileTitle(header: String): String {
+    internal fun decodeProfileTitle(header: String): String {
         if (header.isBlank()) return ""
         val title = header.trim()
         return try {
@@ -571,49 +590,51 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val text = SagerNet.getClipboardText()
                 if (text.isBlank()) {
                     snackbar(getString(R.string.clipboard_empty)).show()
-                } else runOnDefaultDispatcher {
-                    try {
-                        val proxies = RawUpdater.parseRaw(text)
-                        if (proxies.isNullOrEmpty()) {
-                            onMainDispatcher {
-                                snackbar(getString(R.string.no_proxies_found_in_clipboard)).show()
-                            }
-                        } else {
-                            import(proxies)
-                        }
-                    } catch (e: SubscriptionFoundException) {
-                        if (e.link.startsWith("sn://")) {
-                            onMainDispatcher {
-                                (requireActivity() as MainActivity).importSubscription(e.link.toUri())
-                            }
-                        } else {
-                            val subscriptionUri = Uri.parse(e.link)
-                            val subscriptionLink = subscriptionUri.getQueryParameter("url") ?: e.link
-                            val airportName = subscriptionUri.getQueryParameter("name")?.takeIf { it.isNotBlank() }
-                                ?: withTimeoutOrNull(5_000L) {
-                                    withContext(Dispatchers.IO) { fetchAirportName(subscriptionLink) }
+                } else {
+                    pendingJob = runOnDefaultDispatcher {
+                        try {
+                            val proxies = RawUpdater.parseRaw(text)
+                            if (proxies.isNullOrEmpty()) {
+                                onMainDispatcher {
+                                    snackbar(getString(R.string.no_proxies_found_in_clipboard)).show()
                                 }
-
-                            val group = ProxyGroup(type = GroupType.SUBSCRIPTION)
-                            val subscription = SubscriptionBean()
-                            group.subscription = subscription
-                            subscription.link = subscriptionLink
-                            subscription.autoUpdate = false
-                            group.name = airportName ?: ""
-                            onMainDispatcher {
-                                startActivity(Intent(requireContext(), GroupSettingsActivity::class.java).apply {
-                                    putExtra(GroupSettingsActivity.EXTRA_FROM_CLIPBOARD, true)
-                                    putExtra(GroupSettingsActivity.EXTRA_GROUP_SUBSCRIPTION_LINK, subscriptionLink)
-                                    if (airportName != null) {
-                                        putExtra(GroupSettingsActivity.EXTRA_GROUP_NAME, airportName)
-                                    }
-                                })
+                            } else {
+                                import(proxies)
                             }
-                        }
-                    } catch (e: Exception) {
-                        Logs.w(e)
-                        onMainDispatcher {
-                            snackbar(e.readableMessage).show()
+                        } catch (e: SubscriptionFoundException) {
+                            if (e.link.startsWith("sn://")) {
+                                onMainDispatcher {
+                                    (requireActivity() as MainActivity).importSubscription(e.link.toUri())
+                                }
+                            } else {
+                                val subscriptionUri = Uri.parse(e.link)
+                                val subscriptionLink = subscriptionUri.getQueryParameter("url") ?: e.link
+                                val airportName = subscriptionUri.getQueryParameter("name")?.takeIf { it.isNotBlank() }
+                                    ?: withTimeoutOrNull(5_000L) {
+                                        withContext(Dispatchers.IO) { fetchAirportName(subscriptionLink) }
+                                    }
+
+                                val group = ProxyGroup(type = GroupType.SUBSCRIPTION)
+                                val subscription = SubscriptionBean()
+                                group.subscription = subscription
+                                subscription.link = subscriptionLink
+                                subscription.autoUpdate = false
+                                group.name = airportName ?: ""
+                                onMainDispatcher {
+                                    startActivity(Intent(requireContext(), GroupSettingsActivity::class.java).apply {
+                                        putExtra(GroupSettingsActivity.EXTRA_FROM_CLIPBOARD, true)
+                                        putExtra(GroupSettingsActivity.EXTRA_GROUP_SUBSCRIPTION_LINK, subscriptionLink)
+                                        if (airportName != null) {
+                                            putExtra(GroupSettingsActivity.EXTRA_GROUP_NAME, airportName)
+                                        }
+                                    })
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Logs.w(e)
+                            onMainDispatcher {
+                                snackbar(e.readableMessage).show()
+                            }
                         }
                     }
                 }
@@ -711,7 +732,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     snackbar(R.string.group_not_subscription).show()
                     Logs.e("onMenuItemClick: Group(${group.displayName()}) is not subscription")
                 } else {
-                    runOnLifecycleDispatcher {
+                    pendingJob = runOnLifecycleDispatcher {
                         GroupUpdater.startUpdate(group, true)
                     }
                 }
@@ -719,10 +740,10 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             R.id.action_clear_traffic_statistics -> {
                 val trafficService = (activity as? MainActivity)?.connection?.service
-                runOnDefaultDispatcher {
+                pendingJob = runOnDefaultDispatcher {
                     val profiles = SagerDatabase.proxyDao.getByGroup(DataStore.currentGroupId())
                     val toClear = mutableListOf<ProxyEntity>()
-                    if (profiles.isNotEmpty()) for (profile in profiles) {
+                    for (profile in profiles) {
                         if (profile.tx != 0L || profile.rx != 0L) {
                             profile.tx = 0
                             profile.rx = 0
@@ -744,10 +765,10 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_connection_test_clear_results -> {
-                runOnDefaultDispatcher {
+                pendingJob = runOnDefaultDispatcher {
                     val profiles = SagerDatabase.proxyDao.getByGroup(DataStore.currentGroupId())
                     val toClear = mutableListOf<ProxyEntity>()
-                    if (profiles.isNotEmpty()) for (profile in profiles) {
+                    for (profile in profiles) {
                         if (profile.status != 0) {
                             profile.status = 0
                             profile.ping = 0
@@ -765,10 +786,10 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_connection_test_delete_unavailable -> {
-                runOnDefaultDispatcher {
+                pendingJob = runOnDefaultDispatcher {
                     val profiles = SagerDatabase.proxyDao.getByGroup(DataStore.currentGroupId())
                     val toClear = mutableListOf<ProxyEntity>()
-                    if (profiles.isNotEmpty()) for (profile in profiles) {
+                    for (profile in profiles) {
                         if (profile.status != 0 && profile.status != 1) {
                             toClear.add(profile)
                         }
@@ -788,7 +809,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                                             }
                                         }
                                     }
-                                    runOnDefaultDispatcher {
+                                    pendingJob = runOnDefaultDispatcher {
                                         for (profile in toClear) {
                                             ProfileManager.deleteProfile2(
                                                 profile.groupId, profile.id
@@ -804,7 +825,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_remove_duplicate -> {
-                runOnDefaultDispatcher {
+                pendingJob = runOnDefaultDispatcher {
                     val profiles = SagerDatabase.proxyDao.getByGroup(DataStore.currentGroupId())
                     val toClear = mutableListOf<ProxyEntity>()
                     val uniqueProxies = LinkedHashSet<Protocols.Deduplication>()
@@ -840,7 +861,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                                             }
                                         }
                                     }
-                                    runOnDefaultDispatcher {
+                                    pendingJob = runOnDefaultDispatcher {
                                         for (profile in toClear) {
                                             ProfileManager.deleteProfile2(
                                                 profile.groupId, profile.id
@@ -867,24 +888,26 @@ class ConfigurationFragment @JvmOverloads constructor(
                 item.isChecked = !item.isChecked
                 DataStore.globalMode = item.isChecked
                 if (DataStore.serviceState.canStop) {
-                    runOnDefaultDispatcher {
+                    pendingJob = runOnDefaultDispatcher {
                         try {
                             // 等待一段时间确保配置已保存
-                            delay(500)
-                            snackbar(getString(R.string.need_reload)).setAction(R.string.apply) {
-                                runOnDefaultDispatcher {
-                                    try {
-                                        // 再次等待确保配置已保存
-                                        delay(100)
-                                        SagerNet.reloadService()
-                                    } catch (e: Exception) {
-                                        Logs.w(e)
-                                        onMainDispatcher {
-                                            snackbar(getString(R.string.service_failed)).show()
+                            globalModeDelayFn(500)
+                            onMainDispatcher {
+                                snackbar(getString(R.string.need_reload)).setAction(R.string.apply) {
+                                    pendingJob = runOnDefaultDispatcher {
+                                        try {
+                                            // 再次等待确保配置已保存
+                                            globalModeDelayFn(100)
+                                            globalModeReloadAction()
+                                        } catch (e: Exception) {
+                                            Logs.w(e)
+                                            onMainDispatcher {
+                                                snackbar(getString(R.string.service_failed)).show()
+                                            }
                                         }
                                     }
-                                }
-                            }.show()
+                                }.show()
+                            }
                         } catch (e: Exception) {
                             Logs.w(e)
                             onMainDispatcher {
@@ -919,12 +942,14 @@ class ConfigurationFragment @JvmOverloads constructor(
         val results: MutableSet<ProxyEntity> = ConcurrentHashMap.newKeySet()
         var proxyN = 0
         val finishedN = AtomicInteger(0)
+        internal var updateJob: Job? = null
+            private set
 
         fun update(profile: ProxyEntity) {
             if (dialogStatus.get() != 2) {
                 results.add(profile)
             }
-            runOnMainDispatcher {
+            updateJob = runOnMainDispatcher {
                 val context = context ?: return@runOnMainDispatcher
                 val progress = finishedN.addAndGet(1)
                 val status = dialogStatus.get()
@@ -999,6 +1024,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     fun pingTest(icmpPing: Boolean) {
         if (DataStore.runningTest) return else DataStore.runningTest = true
         val test = TestDialog()
+        lastTestDialog = test
         val dialog = test.builder.show()
         val testJobs = mutableListOf<Job>()
         val group = DataStore.currentGroup()
@@ -1027,10 +1053,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                         var address = profile.requireBean().serverAddress
                         if (!address.isIpAddress()) {
                             try {
-                                SagerNet.underlyingNetwork!!.getAllByName(address).apply {
-                                    if (isNotEmpty()) {
-                                        address = this[0].hostAddress
-                                    }
+                                val network = SagerNet.underlyingNetwork
+                                val resolved = network?.getAllByName(address)
+                                    ?: InetAddress.getAllByName(address)
+                                if (resolved.isNotEmpty()) {
+                                    address = resolved[0].hostAddress
                                 }
                             } catch (ignored: UnknownHostException) {
                             }
@@ -1070,31 +1097,24 @@ class ConfigurationFragment @JvmOverloads constructor(
                             if (!isActive) break
                             val message = e.readableMessage
 
-                            if (icmpPing) {
-                                profile.status = 2
-                                profile.error = getString(R.string.connection_test_unreachable)
-                            } else {
-                                profile.status = 2
-                                when {
-                                    !message.contains("failed:") -> profile.error =
-                                        getString(R.string.connection_test_timeout_error)
+                            profile.status = 2
+                            when {
+                                !message.contains("failed:") -> profile.error =
+                                    getString(R.string.connection_test_timeout_error)
 
-                                    else -> when {
-                                        message.contains("ECONNREFUSED") -> {
-                                            profile.error =
-                                                getString(R.string.connection_test_refused)
-                                        }
+                                message.contains("ECONNREFUSED") -> {
+                                    profile.error =
+                                        getString(R.string.connection_test_refused)
+                                }
 
-                                        message.contains("ENETUNREACH") -> {
-                                            profile.error =
-                                                getString(R.string.connection_test_unreachable)
-                                        }
+                                message.contains("ENETUNREACH") -> {
+                                    profile.error =
+                                        getString(R.string.connection_test_unreachable)
+                                }
 
-                                        else -> {
-                                            profile.status = 3
-                                            profile.error = message
-                                        }
-                                    }
+                                else -> {
+                                    profile.status = 3
+                                    profile.error = message
                                 }
                             }
                             test.update(profile)
@@ -1109,10 +1129,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                 test.cancel()
             }
         }
+        pendingJob = mainJob
         test.cancel = {
             test.dialogStatus.set(2)
             dialog.dismiss()
-            runOnDefaultDispatcher {
+            pendingJob = runOnDefaultDispatcher {
                 mainJob.cancel()
                 testJobs.forEach { it.cancel() }
                 test.results.forEach {
@@ -1140,6 +1161,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     fun urlTest() {
         if (DataStore.runningTest) return else DataStore.runningTest = true
         val test = TestDialog()
+        lastTestDialog = test
         val dialog = test.builder.show()
         val testJobs = mutableListOf<Job>()
         val group = DataStore.currentGroup()
@@ -1178,10 +1200,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                 test.cancel()
             }
         }
+        pendingJob = mainJob
         test.cancel = {
             test.dialogStatus.set(2)
             dialog.dismiss()
-            runOnDefaultDispatcher {
+            pendingJob = runOnDefaultDispatcher {
                 mainJob.cancel()
                 testJobs.forEach { it.cancel() }
                 test.results.forEach {
@@ -1221,7 +1244,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 groupPager.unregisterOnPageChangeCallback(updateSelectedCallback)
             }
 
-            runOnDefaultDispatcher {
+            pendingJob = runOnDefaultDispatcher {
                 var newGroupList = ArrayList(SagerDatabase.groupDao.allGroups())
                 if (newGroupList.isEmpty()) {
                     SagerDatabase.groupDao.createGroup(ProxyGroup(ungrouped = true))
@@ -1239,8 +1262,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                 var newSelectedGroupIndex: Int? = null
                 if (selectedGroup > 0L) {
                     newSelectedGroupIndex = newGroupList.indexOfFirst { it.id == selectedGroup }
-                } else if (groupList.size == 1) {
-                    selectedGroup = groupList[0].id
+                } else if (newGroupList.size == 1) {
+                    selectedGroup = newGroupList[0].id
                     if (DataStore.selectedGroup != selectedGroup) {
                         DataStore.selectedGroup = selectedGroup
                     }
@@ -1257,7 +1280,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                             viewOwner.lifecycleScope.launch(Dispatchers.Main.immediate) {
                                 profileStateInitialized.await()
                                 if (generation != reloadGeneration.get() ||
-                                    viewLifecycleOwnerLiveData.value !== viewOwner ||
                                     !isCurrentGroupPagerAdapter(reloadAdapter)
                                 ) {
                                     return@launch
@@ -1327,6 +1349,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             tabLayout.post {
                 groupList.removeAt(index)
+                groupFragments.remove(groupId)
                 notifyItemRemoved(index)
             }
         }
@@ -1401,6 +1424,9 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         lateinit var layoutManager: RecyclerView.LayoutManager
         private lateinit var itemTouchHelper: ItemTouchHelper
+        internal lateinit var itemTouchCallback: ItemTouchHelper.SimpleCallback
+        internal var pendingGroupJob: Job? = null
+            private set
         private val alwaysShowAddress: Boolean
             get() = (parentFragment as? ConfigurationFragment)?.alwaysShowAddress == true
 
@@ -1411,7 +1437,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 itemTouchHelper.attachToRecyclerView(null)
             }
             
-            itemTouchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(0, 0) {
+            itemTouchCallback = object : ItemTouchHelper.SimpleCallback(0, 0) {
                 override fun getMovementFlags(
                     recyclerView: RecyclerView,
                     viewHolder: RecyclerView.ViewHolder
@@ -1470,7 +1496,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                     adapter?.commitMove()
                 }
 
-            })
+            }
+            itemTouchHelper = ItemTouchHelper(itemTouchCallback)
             itemTouchHelper.attachToRecyclerView(configurationListView)
         }
         lateinit var configurationListView: RecyclerView
@@ -1497,12 +1524,13 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             if (::configurationListView.isInitialized && configurationListView.size == 0) {
                 configurationListView.adapter = adapter
-                runOnDefaultDispatcher {
+                pendingGroupJob = runOnDefaultDispatcher {
                     adapter?.reloadProfiles()
                 }
             } else if (!::configurationListView.isInitialized) {
                 onViewCreated(requireView(), null)
             }
+            if (!::configurationListView.isInitialized) return
             checkOrderMenu()
             configurationListView.requestFocus()
         }
@@ -1531,7 +1559,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             fun updateTo(order: Int) {
                 if (proxyGroup.order == order) return
-                runOnDefaultDispatcher {
+                pendingGroupJob = runOnDefaultDispatcher {
                     proxyGroup.order = order
                     GroupManager.updateGroup(proxyGroup)
                 }
@@ -1609,6 +1637,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
         
         fun switchLayoutMode() {
+            if (!::configurationListView.isInitialized) return
             setupLayoutManager()
             configurationListView.layoutManager = layoutManager
             
@@ -1637,7 +1666,9 @@ class ConfigurationFragment @JvmOverloads constructor(
             })
 
             if (!select) {
-                undoManager = UndoSnackbarManager(activity as MainActivity, adapter!!)
+                (activity as? MainActivity)?.let {
+                    undoManager = UndoSnackbarManager(it, adapter!!)
+                }
                 setupItemTouchHelper()
                 setupBottomBarScrollDriver()
             }
@@ -1721,14 +1752,13 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             fun neighbourHasMiddleRow(position: Int): Boolean {
-                if (position == RecyclerView.NO_POSITION) return false
+                if (position < 0) return false
                 val lm = (layoutManager as? FixedGridLayoutManager) ?: return false
                 val spanCount = lm.spanCount
                 val rowCount = lm.rowIndexOf(position)
                 var rowMax = (rowCount + 1) * spanCount - 1
                 if (rowMax >= itemCount) rowMax = itemCount - 1
-                var rowStart = rowCount * spanCount
-                if (rowStart < 0) rowStart = 0
+                val rowStart = rowCount * spanCount
                 for (i in rowStart..rowMax) {
                     if (i == position) continue
                     if (try {
@@ -1833,7 +1863,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 for (index in 0 until configurationListView.childCount) {
                     val holder = configurationListView.getChildViewHolder(
                         configurationListView.getChildAt(index)
-                    ) as? ConfigurationHolder ?: continue
+                    ) as ConfigurationHolder
                     val profileId = holder.itemId
                     if (profileId in pendingTrafficUpdates) {
                         updateVisibleTraffic(profileId, holder)
@@ -1843,14 +1873,13 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             fun refreshSameRowNeighbours(position: Int) {
-                if (position == RecyclerView.NO_POSITION) return
+                if (position < 0) return
                 val lm = (layoutManager as? FixedGridLayoutManager) ?: return
                 val spanCount = lm.spanCount
                 val rowCount = lm.rowIndexOf(position)
                 var rowMax = (rowCount + 1) * spanCount - 1
                 if (rowMax >= itemCount) rowMax = itemCount - 1
-                var rowStart = rowCount * spanCount
-                if (rowStart < 0) rowStart = 0
+                val rowStart = rowCount * spanCount
                 configurationListView.post {
                     for (i in rowStart..rowMax) {
                         if (i == position) continue
@@ -1910,16 +1939,16 @@ class ConfigurationFragment @JvmOverloads constructor(
             private fun moveLinear(from: Int, to: Int) {
                 val first = getItemAt(from)
                 var previousOrder = first.userOrder
-                val (step, range) = if (from < to) Pair(1, from until to) else Pair(
-                    -1, to + 1 downTo from
-                )
-                for (i in range) {
+                val step = if (from < to) 1 else -1
+                var i = from
+                while (i != to) {
                     val next = getItemAt(i + step)
                     val order = next.userOrder
                     next.userOrder = previousOrder
                     previousOrder = order
                     configurationIdList[i] = next.id
                     updated.add(next)
+                    i += step
                 }
                 first.userOrder = previousOrder
                 configurationIdList[to] = first.id
@@ -1945,14 +1974,17 @@ class ConfigurationFragment @JvmOverloads constructor(
                 notifyItemMoved(from, to)
             }
 
-            fun commitMove() = runOnDefaultDispatcher {
-                updated.forEach { SagerDatabase.proxyDao.updateProxy(it) }
+            fun commitMove(): Job {
+                val snapshot = updated.toList()
                 updated.clear()
-                onMainDispatcher {
-                    if (layoutManager is FixedGridLayoutManager) {
-                        notifyDataSetChanged()
+                return runOnDefaultDispatcher {
+                    snapshot.forEach { SagerDatabase.proxyDao.updateProxy(it) }
+                    onMainDispatcher {
+                        if (layoutManager is FixedGridLayoutManager) {
+                            notifyDataSetChanged()
+                        }
                     }
-                }
+                }.also { pendingGroupJob = it }
             }
 
             fun clearTrafficStatistics() {
@@ -1996,7 +2028,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             override fun commit(actions: List<Pair<Int, ProxyEntity>>) {
                 val profiles = actions.map { it.second }
-                runOnDefaultDispatcher {
+                pendingGroupJob = runOnDefaultDispatcher {
                     for (entity in profiles) {
                         ProfileManager.deleteProfile(entity.groupId, entity.id)
                     }
@@ -2102,7 +2134,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             override suspend fun groupUpdated(groupId: Long) {
                 if (groupId != proxyGroup.id) return
-                proxyGroup = SagerDatabase.groupDao.getById(groupId)!!
+                proxyGroup = SagerDatabase.groupDao.getById(groupId) ?: return
                 reloadProfiles()
             }
 
@@ -2159,14 +2191,16 @@ class ConfigurationFragment @JvmOverloads constructor(
             var lastSelfHasMiddleRow: Boolean? = null
             var lastBoundTx = Long.MIN_VALUE
             var lastBoundRx = Long.MIN_VALUE
+            internal var lastPopupMenu: PopupMenu? = null
+                private set
             private fun showShareMenu(anchor: View, proxyEntity: ProxyEntity) {
                 val popup = PopupMenu(requireContext(), anchor)
                 popup.menuInflater.inflate(R.menu.profile_share_menu, popup.menu)
 
                 when {
                     !proxyEntity.haveStandardLink() -> {
-                        popup.menu.findItem(R.id.action_group_qr).subMenu?.removeItem(R.id.action_standard_qr)
-                        popup.menu.findItem(R.id.action_group_clipboard).subMenu?.removeItem(
+                        popup.menu.findItem(R.id.action_group_qr).subMenu!!.removeItem(R.id.action_standard_qr)
+                        popup.menu.findItem(R.id.action_group_clipboard).subMenu!!.removeItem(
                             R.id.action_standard_clipboard
                         )
                     }
@@ -2182,6 +2216,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
 
                 popup.setOnMenuItemClickListener(this)
+                lastPopupMenu = popup
                 popup.show()
             }
 
@@ -2240,7 +2275,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             private fun selectProfile(proxyEntity: ProxyEntity) {
                 val pf = parentFragment as? ConfigurationFragment ?: return
-                runOnDefaultDispatcher {
+                pendingGroupJob = runOnDefaultDispatcher {
                     var update: Boolean
                     var lastSelected: Long
                     profileAccess.withLock {
@@ -2255,10 +2290,13 @@ class ConfigurationFragment @JvmOverloads constructor(
                     if (update) {
                         ProfileManager.postUpdate(lastSelected, noTraffic = true)
                         if (DataStore.serviceState.canStop && reloadAccess.tryLock()) {
-                            SagerNet.reloadService()
-                            reloadAccess.unlock()
+                            try {
+                                SagerNet.reloadService()
+                            } finally {
+                                reloadAccess.unlock()
+                            }
                         }
-                    } else if (SagerNet.isTv) {
+                    } else if (pf.isTvProvider()) {
                         if (DataStore.serviceState.started) {
                             SagerNet.stopService()
                         } else {
@@ -2313,6 +2351,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         else -> false
                     }
                 }
+                lastPopupMenu = popup
                 popup.show()
             }
 
@@ -2486,10 +2525,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                     Formatter.formatFileSize(view.context, proxyEntity.rx)
                 )
                 if (proxyEntity.status <= 0) {
-                    if (profileStatus.text?.toString() != traffic) {
+                    if (profileStatus.text.toString() != traffic) {
                         profileStatus.text = traffic
                     }
-                } else if (trafficText.text?.toString() != traffic) {
+                } else if (trafficText.text.toString() != traffic) {
                     trafficText.text = traffic
                 }
                 lastBoundTx = proxyEntity.tx
@@ -2541,10 +2580,10 @@ class ConfigurationFragment @JvmOverloads constructor(
     private val exportConfig =
         registerForActivityResult(ActivityResultContracts.CreateDocument()) { data ->
             if (data != null) {
-                runOnDefaultDispatcher {
+                pendingJob = runOnDefaultDispatcher {
                     try {
                         (requireActivity() as MainActivity).contentResolver.openOutputStream(data)!!
-                            .bufferedWriter()
+                            .writer()
                             .use {
                                 it.write(DataStore.serverConfig)
                             }

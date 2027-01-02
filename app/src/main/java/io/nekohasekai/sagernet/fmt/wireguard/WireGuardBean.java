@@ -38,7 +38,7 @@ public class WireGuardBean extends AbstractBean {
         output.writeString(privateKey);
         output.writeString(peerPublicKey);
         output.writeString(peerPreSharedKey);
-        output.writeInt(mtu);
+        output.writeInt(mtu != null ? mtu : 1420);
         output.writeString(reserved);
     }
 
@@ -50,8 +50,16 @@ public class WireGuardBean extends AbstractBean {
         privateKey = input.readString();
         peerPublicKey = input.readString();
         peerPreSharedKey = input.readString();
-        mtu = input.readInt();
-        reserved = input.readString();
+        if (version >= 1) {
+            mtu = input.readInt();
+        } else {
+            mtu = 1420;
+        }
+        if (version >= 2) {
+            reserved = input.readString();
+        } else {
+            reserved = "";
+        }
     }
 
     @Override

@@ -13,17 +13,18 @@ object Executable {
         "libtrojan.so", "libtrojan-go.so", "libnaive.so", "libtuic.so", "libhysteria.so"
     )
 
-    fun killAll(alsoKillBg: Boolean = false) {
+    fun killAll(alsoKillBg: Boolean = false) = killAllIn(alsoKillBg, File("/proc"))
+
+    internal fun killAllIn(alsoKillBg: Boolean, procDir: File) {
         // kill bg may fail
-        for (process in File("/proc").listFiles { _, name -> name.isDigitsOnly() } ?: return) {
+        for (process in procDir.listFiles { _, name -> name.isDigitsOnly() } ?: return) {
             val exe = File(
                 try {
-                File(process, "cmdline").inputStream().bufferedReader().use {
-                    it.readText()
-                }
-            } catch (_: IOException) {
-                continue
-            }.split(Character.MIN_VALUE, limit = 2).first())
+                    File(process, "cmdline").readText()
+                } catch (_: IOException) {
+                    continue
+                }.split(Character.MIN_VALUE, limit = 2).first()
+            )
             if (EXECUTABLES.contains(exe.name) || (alsoKillBg && exe.name.endsWith(":bg"))) try {
                 Os.kill(process.name.toInt(), OsConstants.SIGKILL)
                 Logs.w("SIGKILL ${exe.name} (${process.name}) succeed")

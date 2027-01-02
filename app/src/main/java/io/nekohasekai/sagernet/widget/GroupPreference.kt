@@ -19,8 +19,9 @@ class GroupPreference
     }
 
     override fun getSummary(): CharSequence? {
-        if (!value.isNullOrBlank() && value != "0") {
-            return SagerDatabase.groupDao.getById(value.toLong())?.displayName()
+        val groupId = value?.toLongOrNull()
+        if (groupId != null && groupId != 0L) {
+            return SagerDatabase.groupDao.getById(groupId)?.displayName()
                 ?: super.getSummary()
         }
         return super.getSummary()

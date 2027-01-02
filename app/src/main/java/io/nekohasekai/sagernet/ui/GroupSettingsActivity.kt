@@ -236,8 +236,9 @@ class GroupSettingsActivity(
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
             setTitle(R.string.unsaved_changes_prompt)
             setPositiveButton(R.string.yes) { _, _ ->
-                runOnDefaultDispatcher {
-                    (requireActivity() as GroupSettingsActivity).saveAndExit()
+                val host = requireActivity() as GroupSettingsActivity
+                host.lastActionJob = runOnDefaultDispatcher {
+                    host.saveAndExit()
                 }
             }
             setNegativeButton(R.string.no) { _, _ ->
@@ -253,10 +254,12 @@ class GroupSettingsActivity(
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
             setTitle(R.string.delete_group_prompt)
             setPositiveButton(R.string.yes) { _, _ ->
-                runOnDefaultDispatcher {
-                    GroupManager.deleteGroup(arg.groupId)
+                val host = requireActivity() as GroupSettingsActivity
+                val groupId = arg.groupId
+                host.lastActionJob = runOnDefaultDispatcher {
+                    GroupManager.deleteGroup(groupId)
                 }
-                requireActivity().finish()
+                host.finish()
             }
             setNegativeButton(R.string.no, null)
         }
@@ -269,11 +272,15 @@ class GroupSettingsActivity(
         const val EXTRA_GROUP_NAME = "group_name"
     }
 
+    internal var initJob: kotlinx.coroutines.Job? = null
+        private set
+    internal var lastActionJob: kotlinx.coroutines.Job? = null
+
     @SuppressLint("CommitTransaction")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setSupportActionBar(findViewById(R.id.toolbar))
-        supportActionBar?.apply {
+        supportActionBar!!.apply {
             setTitle(R.string.group_settings)
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
@@ -285,7 +292,8 @@ class GroupSettingsActivity(
             val subscriptionLink = intent.getStringExtra(EXTRA_GROUP_SUBSCRIPTION_LINK)
             val importedGroupName = intent.getStringExtra(EXTRA_GROUP_NAME)
             DataStore.editingId = editingId
-            runOnDefaultDispatcher {
+            initJob = runOnDefaultDispatcher {
+                var initialDirty = false
                 if (editingId == 0L) {
                     val group = ProxyGroup()
                     group.init()
@@ -297,7 +305,7 @@ class GroupSettingsActivity(
                         if (!importedGroupName.isNullOrBlank()) {
                             DataStore.groupName = importedGroupName
                         }
-                        DataStore.dirty = true
+                        initialDirty = true
                     }
                 } else {
                     val entity = SagerDatabase.groupDao.getById(editingId)
@@ -313,9 +321,9 @@ class GroupSettingsActivity(
                 onMainDispatcher {
                     supportFragmentManager.beginTransaction()
                         .replace(R.id.settings, MyPreferenceFragmentCompat())
-                        .commit()
+                        .commitNow()
 
-                    DataStore.dirty = false
+                    DataStore.dirty = initialDirty
                     DataStore.profileCacheStore.registerChangeListener(this@GroupSettingsActivity)
                 }
             }
@@ -329,7 +337,7 @@ class GroupSettingsActivity(
         val editingId = DataStore.editingId
         if (editingId == 0L) {
             val newGroup = GroupManager.createGroup(ProxyGroup().apply { serialize() })
-            if (isFromClipboard && newGroup.type == GroupType.SUBSCRIPTION && !newGroup.subscription?.link.isNullOrEmpty()) {
+            if (isFromClipboard && newGroup.type == GroupType.SUBSCRIPTION && newGroup.subscription!!.link.isNotEmpty()) {
                 GroupUpdater.startUpdate(newGroup, true)
             }
         } else if (needSave()) {
@@ -422,8 +430,9 @@ class GroupSettingsActivity(
             }
 
             R.id.action_apply -> {
-                runOnDefaultDispatcher {
-                    activity?.saveAndExit()
+                val host = activity ?: return true
+                host.lastActionJob = runOnDefaultDispatcher {
+                    host.saveAndExit()
                 }
                 true
             }
@@ -449,10 +458,10 @@ class GroupSettingsActivity(
     val selectProfileForAddFront = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        if (it.resultCode == Activity.RESULT_OK) runOnDefaultDispatcher {
-            val profile = ProfileManager.getProfile(
-                it.data!!.getLongExtra(ProfileSelectActivity.EXTRA_PROFILE_ID, 0)
-            ) ?: return@runOnDefaultDispatcher
+        if (it.resultCode == Activity.RESULT_OK) lastActionJob = runOnDefaultDispatcher {
+            val profileId = it.data?.getLongExtra(ProfileSelectActivity.EXTRA_PROFILE_ID, 0)
+                ?: return@runOnDefaultDispatcher
+            val profile = ProfileManager.getProfile(profileId) ?: return@runOnDefaultDispatcher
             DataStore.frontProxy = profile.id
             onMainDispatcher {
                 frontProxyPreference.value = OutboundPreference.VALUE_SELECT_PROFILE
@@ -463,10 +472,10 @@ class GroupSettingsActivity(
     val selectProfileForAddLanding = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        if (it.resultCode == Activity.RESULT_OK) runOnDefaultDispatcher {
-            val profile = ProfileManager.getProfile(
-                it.data!!.getLongExtra(ProfileSelectActivity.EXTRA_PROFILE_ID, 0)
-            ) ?: return@runOnDefaultDispatcher
+        if (it.resultCode == Activity.RESULT_OK) lastActionJob = runOnDefaultDispatcher {
+            val profileId = it.data?.getLongExtra(ProfileSelectActivity.EXTRA_PROFILE_ID, 0)
+                ?: return@runOnDefaultDispatcher
+            val profile = ProfileManager.getProfile(profileId) ?: return@runOnDefaultDispatcher
             DataStore.landingProxy = profile.id
             onMainDispatcher {
                 landingProxyPreference.value = OutboundPreference.VALUE_SELECT_PROFILE

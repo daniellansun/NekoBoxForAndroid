@@ -6,13 +6,13 @@ import kotlinx.parcelize.Parcelize
 @Parcelize
 data class SpeedDisplayData(
     // Bytes per second
-    var txRateProxy: Long = 0L,
-    var rxRateProxy: Long = 0L,
-    var txRateDirect: Long = 0L,
-    var rxRateDirect: Long = 0L,
+    val txRateProxy: Long = 0L,
+    val rxRateProxy: Long = 0L,
+    val txRateDirect: Long = 0L,
+    val rxRateDirect: Long = 0L,
 
     // Bytes for the current session
     // Outbound "bypass" usage is not counted
-    var txTotal: Long = 0L,
-    var rxTotal: Long = 0L,
+    val txTotal: Long = 0L,
+    val rxTotal: Long = 0L,
 ) : Parcelable

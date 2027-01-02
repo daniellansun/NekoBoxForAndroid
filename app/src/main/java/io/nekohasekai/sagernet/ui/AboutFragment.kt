@@ -39,6 +39,9 @@ import org.json.JSONObject
 
 class AboutFragment : ToolbarFragment(R.layout.layout_about) {
 
+    internal var licenseJob: kotlinx.coroutines.Job? = null
+        private set
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
@@ -51,8 +54,15 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
             .replace(R.id.about_fragment_holder, AboutContent())
             .commitAllowingStateLoss()
 
-        runOnDefaultDispatcher {
-            val license = view.context.assets.open("LICENSE").bufferedReader().readText()
+        licenseJob = runOnDefaultDispatcher {
+            val reader = java.io.BufferedReader(
+                java.io.InputStreamReader(view.context.assets.open("LICENSE"), Charsets.UTF_8)
+            )
+            val license = try {
+                reader.readText()
+            } finally {
+                reader.close()
+            }
             onMainDispatcher {
                 binding.license.text = license
                 Linkify.addLinks(binding.license, Linkify.EMAIL_ADDRESSES or Linkify.WEB_URLS)
@@ -61,6 +71,9 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
     }
 
     class AboutContent : MaterialAboutFragment() {
+
+        internal var lastUpdateJob: kotlinx.coroutines.Job? = null
+            private set
 
         val requestIgnoreBatteryOptimizations = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
@@ -72,7 +85,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
             }
         }
 
-        override fun getMaterialAboutList(activityContext: Context): MaterialAboutList {
+        public override fun getMaterialAboutList(activityContext: Context): MaterialAboutList {
             return MaterialAboutList.Builder()
                 .addCard(
                     MaterialAboutCard.Builder()
@@ -125,7 +138,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                             for ((_, pkg) in PackageCache.installedPluginPackages) {
                                 try {
                                     val pluginId =
-                                        pkg.providers?.get(0)?.loadString(Plugins.METADATA_KEY_ID)
+                                        pkg.providers?.firstOrNull()?.loadString(Plugins.METADATA_KEY_ID)
                                     if (pluginId.isNullOrBlank()) continue
                                     addItem(
                                         MaterialAboutActionItem.Builder()
@@ -213,7 +226,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
         }
 
         fun checkUpdate(checkPreview: Boolean) {
-            runOnIoDispatcher {
+            lastUpdateJob = runOnIoDispatcher {
                 val client = Libcore.newHttpClient().apply {
                     modernTLS()
                     trySocks5(
@@ -248,9 +261,9 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                         // User: 1.4.0 Stable: 1.4.1 -> Update
                         haveUpdate && !releaseName.contains(BuildConfig.VERSION_NAME)
                     }
-                    runOnMainDispatcher {
+                    onMainDispatcher {
                         if (haveUpdate) {
-                            val context = requireContext()
+                            val context = context ?: return@onMainDispatcher
                             MaterialAlertDialogBuilder(context)
                                 .setTitle(R.string.update_dialog_title)
                                 .setMessage(
@@ -276,7 +289,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                     }
                 } catch (e: Exception) {
                     Logs.w(e)
-                    runOnMainDispatcher {
+                    onMainDispatcher {
                         Toast.makeText(app, e.readableMessage, Toast.LENGTH_SHORT).show()
                     }
                 } finally {

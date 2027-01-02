@@ -28,7 +28,7 @@ public class ConfigBean extends InternalBean {
     public void serialize(ByteBufferOutput output) {
         output.writeInt(0);
         super.serialize(output);
-        output.writeInt(type);
+        output.writeInt(type != null ? type : 0);
         output.writeString(config);
     }
 

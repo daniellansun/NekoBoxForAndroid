@@ -31,7 +31,7 @@ abstract class BoxInstance(
     lateinit var config: ConfigBuildResult
     lateinit var box: BoxInstance
 
-    val pluginPath = hashMapOf<String, PluginManager.InitResult>()
+    private val pluginPath = hashMapOf<String, PluginManager.InitResult>()
     val pluginConfigs = hashMapOf<Int, Pair<Int, String>>()
     val externalInstances = hashMapOf<Int, AbstractInstance>()
     open lateinit var processes: GuardedProcessPool
@@ -76,10 +76,10 @@ abstract class BoxInstance(
                     is HysteriaBean -> {
                         initPlugin("hysteria-plugin")
                         pluginConfigs[port] = profile.type to bean.buildHysteria1Config(port) {
+                            app.cacheDir.mkdirs()
                             File(
                                 app.cacheDir, "hysteria_" + SystemClock.elapsedRealtime() + ".ca"
                             ).apply {
-                                parentFile?.mkdirs()
                                 cacheFiles.add(this)
                             }
                         }
@@ -96,10 +96,9 @@ abstract class BoxInstance(
         cacheDir.mkdirs()
 
         for ((chain) in config.externalIndex) {
-            chain.entries.forEachIndexed { index, (port, profile) ->
+            chain.entries.forEach { (port, profile) ->
                 val bean = profile.requireBean()
-                val needChain = index != chain.size - 1
-                val (profileType, config) = pluginConfigs[port] ?: (0 to "")
+                val (_, config) = pluginConfigs[port] ?: (0 to "")
 
                 when {
                     externalInstances.containsKey(port) -> {
@@ -110,7 +109,6 @@ abstract class BoxInstance(
                         val configFile = File(
                             cacheDir, "trojan_go_" + SystemClock.elapsedRealtime() + ".json"
                         )
-                        configFile.parentFile?.mkdirs()
                         configFile.writeText(config)
                         cacheFiles.add(configFile)
 
@@ -126,7 +124,6 @@ abstract class BoxInstance(
                             cacheDir, "mieru_" + SystemClock.elapsedRealtime() + ".json"
                         )
 
-                        configFile.parentFile?.mkdirs()
                         configFile.writeText(config)
                         cacheFiles.add(configFile)
 
@@ -146,7 +143,6 @@ abstract class BoxInstance(
                             cacheDir, "naive_" + SystemClock.elapsedRealtime() + ".json"
                         )
 
-                        configFile.parentFile?.mkdirs()
                         configFile.writeText(config)
                         cacheFiles.add(configFile)
 
@@ -157,7 +153,6 @@ abstract class BoxInstance(
                                 cacheDir, "naive_" + SystemClock.elapsedRealtime() + ".crt"
                             )
 
-                            certFile.parentFile?.mkdirs()
                             certFile.writeText(bean.certificates)
                             cacheFiles.add(certFile)
 
@@ -176,7 +171,6 @@ abstract class BoxInstance(
                             cacheDir, "hysteria_" + SystemClock.elapsedRealtime() + ".json"
                         )
 
-                        configFile.parentFile?.mkdirs()
                         configFile.writeText(config)
                         cacheFiles.add(configFile)
 

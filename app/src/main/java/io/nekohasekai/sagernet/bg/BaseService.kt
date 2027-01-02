@@ -15,6 +15,7 @@ import io.nekohasekai.sagernet.aidl.ISagerNetService
 import io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback
 import io.nekohasekai.sagernet.bg.proto.ProxyInstance
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.plugin.PluginManager
@@ -28,7 +29,7 @@ import moe.matsuri.nb4a.utils.Util
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 
-class BaseService {
+class BaseService private constructor() {
 
     enum class State(
         val canStop: Boolean = false,
@@ -94,7 +95,7 @@ class BaseService {
     class Binder(private var data: Data? = null) : ISagerNetService.Stub(), CoroutineScope,
         AutoCloseable {
         companion object {
-            // Null on device: a restart connection still exits the process. Tests
+            // Null on device: a restart connection still kills the :bg process. Tests
             // replace this so a positive backup import can finish without killing
             // the unit-test JVM.
             @Volatile
@@ -104,6 +105,9 @@ class BaseService {
         private val callbacks = object : RemoteCallbackList<ISagerNetServiceCallback>() {
             override fun onCallbackDied(callback: ISagerNetServiceCallback?, cookie: Any?) {
                 super.onCallbackDied(callback, cookie)
+                if (callback != null) {
+                    callbackIdMap.remove(callback)
+                }
             }
         }
 
@@ -121,11 +125,11 @@ class BaseService {
                 if (override != null) {
                     override()
                 } else {
-                    Runtime.getRuntime().exit(0)
+                    Process.killProcess(Process.myPid())
                 }
                 return
             }
-            if (!callbackIdMap.contains(cb)) {
+            if (!callbackIdMap.containsKey(cb)) {
                 callbacks.register(cb)
             }
             callbackIdMap[cb] = id
@@ -155,19 +159,21 @@ class BaseService {
             callbacks.unregister(cb)
         }
 
+        internal suspend fun resetTrafficDirect(profileIds: LongArray) {
+            data?.proxy?.looper?.resetTraffic(profileIds)
+        }
+
         override fun resetTraffic(profileIds: LongArray) {
             launch(Dispatchers.Default) {
-                data?.proxy?.looper?.resetTraffic(profileIds)
+                resetTrafficDirect(profileIds)
             }
         }
 
         override fun urlTest(): Int {
-            if (data?.proxy?.box == null) {
-                error("core not started")
-            }
+            val box = data?.proxy?.box ?: error("core not started")
             try {
                 return Libcore.urlTest(
-                    data!!.proxy!!.box, DataStore.connectionTestURL, DataStore.connectionTestTimeout
+                    box, DataStore.connectionTestURL, DataStore.connectionTestTimeout
                 )
             } catch (e: Exception) {
                 error(Protocols.genFriendlyMsg(e.readableMessage))
@@ -184,8 +190,13 @@ class BaseService {
             broadcast { it.missingPlugin(profileName, pluginName) }
         }
 
+        internal fun notifyCallbackDiedForTest(callback: ISagerNetServiceCallback?) {
+            callbacks.onCallbackDied(callback, null)
+        }
+
         override fun close() {
             callbacks.kill()
+            callbackIdMap.clear()
             cancel()
             data = null
         }
@@ -209,13 +220,15 @@ class BaseService {
         fun reload() {
             if (DataStore.selectedProxy == 0L) {
                 stopRunner(false, (this as Context).getString(R.string.profile_empty))
+                return
             }
-            if (canReloadSelector()) {
-                val ent = SagerDatabase.proxyDao.getById(DataStore.selectedProxy)
-                val tag = data.proxy!!.config.profileTagMap[ent?.id] ?: ""
-                if (tag.isNotBlank() && ent != null) {
+            val reloadEnt = findReloadSelectorTarget()
+            if (reloadEnt != null) {
+                val proxy = data.proxy!!
+                val tag = proxy.config.profileTagMap[reloadEnt.id] ?: ""
+                if (tag.isNotBlank()) {
                     // select from GUI
-                    data.proxy!!.box.selectOutbound(tag)
+                    proxy.box.selectOutbound(tag)
                     // or select from webui
                     // => selector_OnProxySelected
                 }
@@ -229,16 +242,16 @@ class BaseService {
             }
         }
 
-        fun canReloadSelector(): Boolean {
-            if ((data.proxy?.config?.selectorGroupId ?: -1L) < 0) return false
-            val ent = SagerDatabase.proxyDao.getById(DataStore.selectedProxy) ?: return false
+        private fun findReloadSelectorTarget(): ProxyEntity? {
+            val proxy = data.proxy ?: return null
+            if (proxy.config.selectorGroupId < 0L) return null
+            val ent = SagerDatabase.proxyDao.getById(DataStore.selectedProxy) ?: return null
             val tmpBox = ProxyInstance(ent)
             tmpBox.buildConfigTmp()
-            if (tmpBox.lastSelectorGroupId == data.proxy?.lastSelectorGroupId) {
-                return true
-            }
-            return false
+            return if (tmpBox.lastSelectorGroupId == proxy.lastSelectorGroupId) ent else null
         }
+
+        fun canReloadSelector(): Boolean = findReloadSelectorTarget() != null
 
         suspend fun startProcesses() {
             data.proxy!!.launch()
@@ -331,12 +344,11 @@ class BaseService {
                 wakeLock = null
             }
 
-            if (DataStore.acquireWakeLock) {
+            val acquire = DataStore.acquireWakeLock
+            if (acquire) {
                 acquireWakeLock()
-                data.notification?.postNotificationWakeLockStatus(true)
-            } else {
-                data.notification?.postNotificationWakeLockStatus(false)
             }
+            data.notification?.postNotificationWakeLockStatus(acquire)
         }
 
         fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -386,9 +398,10 @@ class BaseService {
             }
 
             data.changeState(State.Connecting)
-            // stopRunner joins this job. It used to be discarded, so a stop during
-            // connect left the startup coroutine running.
-            data.connectingJob = runOnMainDispatcher {
+            // Assign connectingJob before starting on Main.immediate so a synchronous
+            // finish cannot run finally { connectingJob = null } before the assignment
+            // and leak a completed Job reference.
+            val job = GlobalScope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
                 try {
                     val pause = connectPause
                     if (pause != null) pause()
@@ -430,6 +443,8 @@ class BaseService {
                     data.connectingJob = null
                 }
             }
+            data.connectingJob = job
+            job.start()
             return Service.START_NOT_STICKY
         }
     }

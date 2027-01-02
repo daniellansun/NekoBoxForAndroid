@@ -105,9 +105,10 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
 
 
         // vmess/vless/http/trojan
-        val isHttp = tmpBean is HttpBean
-        val isVmess = tmpBean is VMessBean && tmpBean?.isVLESS == false
-        val isVless = tmpBean?.isVLESS == true
+        val bean = tmpBean
+        val isHttp = bean is HttpBean
+        val isVmess = bean is VMessBean && !bean.isVLESS
+        val isVless = bean?.isVLESS == true
 
         serverPort.preference.apply {
             this as EditTextPreference
@@ -130,7 +131,7 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         username.preference.isVisible = isHttp
         password.preference.isVisible = isHttp
 
-        if (tmpBean is TrojanBean) {
+        if (bean is TrojanBean) {
             uuid.preference.title = resources.getString(R.string.password)
         }
 

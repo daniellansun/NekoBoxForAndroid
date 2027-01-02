@@ -1,6 +1,6 @@
 package io.nekohasekai.sagernet.bg.proto
 
-import io.nekohasekai.sagernet.BuildConfig
+import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.bg.ServiceNotification
 import io.nekohasekai.sagernet.database.ProxyEntity
@@ -11,12 +11,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import moe.matsuri.nb4a.utils.JavaUtil
 
-class ProxyInstance(profile: ProxyEntity, var service: BaseService.Interface? = null) :
+class ProxyInstance(profile: ProxyEntity, private val service: BaseService.Interface? = null) :
     BoxInstance(profile) {
 
-    var notTmp = true
+    private var notTmp = true
 
     var lastSelectorGroupId = -1L
+        private set
     var displayProfileName = ServiceNotification.genTitle(profile)
 
     // for TrafficLooper
@@ -33,7 +34,7 @@ class ProxyInstance(profile: ProxyEntity, var service: BaseService.Interface? = 
         // The generated JSON contains outbound credentials. Keep the size for
         // diagnosis and leave the body out of neko.log.
         if (notTmp) Logs.d("sing-box config built (${config.config.length} bytes)")
-        if (notTmp && BuildConfig.DEBUG) Logs.d(JavaUtil.gson.toJson(config.trafficMap))
+        if (notTmp && SagerNet.isDebugBuild) Logs.d(JavaUtil.gson.toJson(config.trafficMap))
     }
 
     // only use this in temporary instance

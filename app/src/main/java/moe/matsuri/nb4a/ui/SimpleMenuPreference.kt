@@ -67,6 +67,7 @@ open class SimpleMenuPreference
     private class SimpleMenuAdapter(context: Context, resource: Int) :
         ArrayAdapter<CharSequence?>(context, resource) {
 
+        @JvmField
         var currentPosition = -1
 
         private val radius = 12f * context.resources.displayMetrics.density

@@ -82,21 +82,38 @@ class LogcatFragment : ToolbarFragment(R.layout.layout_logcat),
         }
     }
 
+    companion object {
+        @Volatile
+        internal var clearLogcatCommand: Array<String> = arrayOf("/system/bin/logcat", "-c")
+    }
+
+    internal var lastActionJob: kotlinx.coroutines.Job? = null
+        private set
+
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.action_clear_logcat -> {
-                runOnDefaultDispatcher {
+                lastActionJob = runOnDefaultDispatcher {
                     try {
                         Libcore.nekoLogClear()
-                        Runtime.getRuntime().exec("/system/bin/logcat -c")
+                        val proc = ProcessBuilder(*clearLogcatCommand).start()
+                        try {
+                            proc.waitFor()
+                        } finally {
+                            proc.destroy()
+                        }
                     } catch (e: Exception) {
                         onMainDispatcher {
-                            snackbar(e.readableMessage).show()
+                            if (isAdded) {
+                                snackbar(e.readableMessage).show()
+                            }
                         }
                         return@runOnDefaultDispatcher
                     }
                     onMainDispatcher {
-                        binding.textview.text = ""
+                        if (isAdded) {
+                            binding.textview.text = ""
+                        }
                     }
                 }
 
@@ -104,7 +121,7 @@ class LogcatFragment : ToolbarFragment(R.layout.layout_logcat),
 
             R.id.action_send_logcat -> {
                 val context = requireContext()
-                runOnDefaultDispatcher {
+                lastActionJob = runOnDefaultDispatcher {
                     SendLog.sendLog(context, "NB4A")
                 }
             }

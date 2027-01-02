@@ -60,11 +60,13 @@ import io.nekohasekai.sagernet.utils.CrashHandler
 import io.nekohasekai.sagernet.utils.DefaultNetworkListener
 import io.nekohasekai.sagernet.utils.PackageCache
 import io.nekohasekai.sagernet.utils.Theme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import moe.matsuri.nb4a.ui.Dialogs
 import moe.matsuri.nb4a.ui.MTUPreference
 import moe.matsuri.nb4a.utils.JavaUtil
@@ -295,10 +297,15 @@ class UiBgRobolectricTest {
             looper.resetTraffic(longArrayOf(1L, 0L, -1L))
             looper.selectMain(1L)
         }
+        val tickSeen = CompletableDeferred<Unit>()
+        looper.delayFn = {
+            tickSeen.complete(Unit)
+            awaitCancellation()
+        }
         DataStore.speedInterval = 20
         looper.start()
         runBlocking {
-            delay(30)
+            withTimeout(5_000) { tickSeen.await() }
             looper.stop()
         }
         DataStore.speedInterval = 0

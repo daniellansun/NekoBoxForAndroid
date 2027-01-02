@@ -7,23 +7,22 @@ import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.ktx.onMainDispatcher
 import io.nekohasekai.sagernet.ktx.runOnMainDispatcher
 import io.nekohasekai.sagernet.ui.ThemedActivity
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
 
 class GroupInterfaceAdapter(val context: ThemedActivity) : GroupManager.Interface {
 
     override suspend fun confirm(message: String): Boolean {
-        return suspendCoroutine {
-            runOnMainDispatcher {
-                MaterialAlertDialogBuilder(context).setTitle(R.string.confirm)
-                    .setMessage(message)
-                    .setPositiveButton(R.string.yes) { _, _ -> it.resume(true) }
-                    .setNegativeButton(R.string.no) { _, _ -> it.resume(false) }
-                    .setOnCancelListener { _ -> it.resume(false) }
-                    .show()
-            }
+        val result = CompletableDeferred<Boolean>()
+        onMainDispatcher {
+            MaterialAlertDialogBuilder(context).setTitle(R.string.confirm)
+                .setMessage(message)
+                .setPositiveButton(R.string.yes) { _, _ -> result.complete(true) }
+                .setNegativeButton(R.string.no) { _, _ -> result.complete(false) }
+                .setOnCancelListener { _ -> result.complete(false) }
+                .show()
         }
+        return result.await()
     }
 
     override suspend fun onUpdateSuccess(
@@ -67,9 +66,8 @@ class GroupInterfaceAdapter(val context: ThemedActivity) : GroupManager.Interfac
                 )
             }
 
+            delay(1000L)
             onMainDispatcher {
-                delay(1000L)
-
                 MaterialAlertDialogBuilder(context).setTitle(
                         context.getString(
                                 R.string.group_diff, group.displayName()
@@ -88,15 +86,15 @@ class GroupInterfaceAdapter(val context: ThemedActivity) : GroupManager.Interfac
     }
 
     override suspend fun alert(message: String) {
-        return suspendCoroutine {
-            runOnMainDispatcher {
-                MaterialAlertDialogBuilder(context).setTitle(R.string.ooc_warning)
-                    .setMessage(message)
-                    .setPositiveButton(android.R.string.ok) { _, _ -> it.resume(Unit) }
-                    .setOnCancelListener { _ -> it.resume(Unit) }
-                    .show()
-            }
+        val dismissed = CompletableDeferred<Unit>()
+        onMainDispatcher {
+            MaterialAlertDialogBuilder(context).setTitle(R.string.ooc_warning)
+                .setMessage(message)
+                .setPositiveButton(android.R.string.ok) { _, _ -> dismissed.complete(Unit) }
+                .setOnCancelListener { _ -> dismissed.complete(Unit) }
+                .show()
         }
+        dismissed.await()
     }
 
 }

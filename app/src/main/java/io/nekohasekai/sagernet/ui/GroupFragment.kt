@@ -35,11 +35,18 @@ import java.util.*
 class GroupFragment : ToolbarFragment(R.layout.layout_group),
     Toolbar.OnMenuItemClickListener {
 
+    companion object {
+        @Volatile
+        internal var groupAddDelayMs: Long = 300L
+    }
+
     lateinit var activity: MainActivity
     lateinit var groupListView: RecyclerView
     lateinit var layoutManager: LinearLayoutManager
     lateinit var groupAdapter: GroupAdapter
     lateinit var undoManager: UndoSnackbarManager<ProxyGroup>
+    internal lateinit var touchCallback: ItemTouchHelper.SimpleCallback
+    internal var lastActionJob: kotlinx.coroutines.Job? = null
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -59,7 +66,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         undoManager = UndoSnackbarManager(activity, groupAdapter)
 
-        ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
+        touchCallback = object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START
         ) {
             override fun getSwipeDirs(
@@ -103,7 +110,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 super.clearView(recyclerView, viewHolder)
                 groupAdapter.commitMove()
             }
-        }).attachToRecyclerView(groupListView)
+        }
+        ItemTouchHelper(touchCallback).attachToRecyclerView(groupListView)
 
     }
 
@@ -130,19 +138,25 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         return true
     }
 
-    private lateinit var selectedGroup: ProxyGroup
+    internal lateinit var selectedGroup: ProxyGroup
 
-    private val exportProfiles =
+    internal val exportProfiles =
         registerForActivityResult(ActivityResultContracts.CreateDocument()) { data ->
             if (data != null) {
-                runOnDefaultDispatcher {
+                lastActionJob = runOnDefaultDispatcher {
                     val profiles = SagerDatabase.proxyDao.getByGroup(selectedGroup.id)
                     val links = profiles.joinToString("\n") { it.toStdLink(compact = true) }
                     try {
-                        (requireActivity() as MainActivity).contentResolver.openOutputStream(
-                            data
-                        )!!.bufferedWriter().use {
-                            it.write(links)
+                        val writer = java.io.BufferedWriter(
+                            java.io.OutputStreamWriter(
+                                requireActivity().contentResolver.openOutputStream(data)!!,
+                                Charsets.UTF_8
+                            )
+                        )
+                        try {
+                            writer.write(links)
+                        } finally {
+                            writer.close()
                         }
                         onMainDispatcher {
                             snackbar(getString(R.string.action_export_msg)).show()
@@ -166,10 +180,13 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         suspend fun reload() {
             val groups = SagerDatabase.groupDao.allGroups().toMutableList()
-            if (groups.size > 1 && SagerDatabase.proxyDao.countByGroup(groups.find { it.ungrouped }!!.id) == 0L) groups.removeAll { it.ungrouped }
-            groupList.clear()
-            groupList.addAll(groups)
-            groupListView.post {
+            val ungrouped = groups.find { it.ungrouped }
+            if (groups.size > 1 && ungrouped != null && SagerDatabase.proxyDao.countByGroup(ungrouped.id) == 0L) {
+                groups.remove(ungrouped)
+            }
+            onMainDispatcher {
+                groupList.clear()
+                groupList.addAll(groups)
                 notifyDataSetChanged()
             }
         }
@@ -177,7 +194,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         init {
             setHasStableIds(true)
 
-            runOnDefaultDispatcher {
+            lastActionJob = runOnDefaultDispatcher {
                 reload()
             }
         }
@@ -203,16 +220,16 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         fun move(from: Int, to: Int) {
             val first = groupList[from]
             var previousOrder = first.userOrder
-            val (step, range) = if (from < to) Pair(1, from until to) else Pair(
-                -1, to + 1 downTo from
-            )
-            for (i in range) {
+            val step = if (from < to) 1 else -1
+            var i = from
+            while (i != to) {
                 val next = groupList[i + step]
                 val order = next.userOrder
                 next.userOrder = previousOrder
                 previousOrder = order
                 groupList[i] = next
                 updated.add(next)
+                i += step
             }
             first.userOrder = previousOrder
             groupList[to] = first
@@ -220,9 +237,12 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             notifyItemMoved(from, to)
         }
 
-        fun commitMove() = runOnDefaultDispatcher {
-            updated.forEach { SagerDatabase.groupDao.updateGroup(it) }
+        fun commitMove() {
+            val toUpdate = updated.toList()
             updated.clear()
+            lastActionJob = runOnDefaultDispatcher {
+                toUpdate.forEach { SagerDatabase.groupDao.updateGroup(it) }
+            }
         }
 
         fun remove(index: Int) {
@@ -239,18 +259,18 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         override fun commit(actions: List<Pair<Int, ProxyGroup>>) {
             val groups = actions.map { it.second }
-            runOnDefaultDispatcher {
+            lastActionJob = runOnDefaultDispatcher {
                 GroupManager.deleteGroup(groups)
                 reload()
             }
         }
 
         override suspend fun groupAdd(group: ProxyGroup) {
-            groupList.add(group)
-            delay(300L)
+            delay(groupAddDelayMs)
 
             onMainDispatcher {
                 undoManager.flush()
+                groupList.add(group)
                 notifyItemInserted(groupList.size - 1)
 
                 if (group.type == GroupType.SUBSCRIPTION) {
@@ -265,7 +285,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             onMainDispatcher {
                 undoManager.flush()
                 if (SagerDatabase.groupDao.allGroups().size <= 2) {
-                    runOnDefaultDispatcher {
+                    lastActionJob = runOnDefaultDispatcher {
                         reload()
                     }
                 } else {
@@ -281,10 +301,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 reload()
                 return
             }
-            groupList[index] = group
             onMainDispatcher {
                 undoManager.flush()
-
+                groupList[index] = group
                 notifyItemChanged(index)
             }
         }
@@ -347,8 +366,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 }
 
                 R.id.action_export_clipboard -> {
-                    runOnDefaultDispatcher {
-                        val profiles = SagerDatabase.proxyDao.getByGroup(selectedGroup.id)
+                    val targetGroupId = proxyGroup.id
+                    lastActionJob = runOnDefaultDispatcher {
+                        val profiles = SagerDatabase.proxyDao.getByGroup(targetGroupId)
                         val links = profiles.joinToString("\n") { it.toStdLink(compact = true) }
                         onMainDispatcher {
                             SagerNet.trySetPrimaryClip(links)
@@ -358,6 +378,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 }
 
                 R.id.action_export_file -> {
+                    selectedGroup = proxyGroup
                     startFilesForResult(exportProfiles, "profiles_${proxyGroup.displayName()}.txt")
                 }
 
@@ -365,7 +386,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                     MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm)
                         .setMessage(R.string.clear_profiles_message)
                         .setPositiveButton(R.string.yes) { _, _ ->
-                            runOnDefaultDispatcher {
+                            lastActionJob = runOnDefaultDispatcher {
                                 GroupManager.clearGroup(proxyGroup.id)
                             }
                         }
@@ -417,14 +438,13 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
                 subscriptionUpdateProgress.isVisible = true
 
-                if (!GroupUpdater.progress.containsKey(proxyGroup.id)) {
+                val progress = GroupUpdater.progress[proxyGroup.id]
+                if (progress == null) {
                     subscriptionUpdateProgress.isIndeterminate = true
                 } else {
                     subscriptionUpdateProgress.isIndeterminate = false
-                    GroupUpdater.progress[proxyGroup.id]?.let {
-                        subscriptionUpdateProgress.max = it.max
-                        subscriptionUpdateProgress.progress = it.progress
-                    }
+                    subscriptionUpdateProgress.max = progress.max
+                    subscriptionUpdateProgress.progress = progress.progress
                 }
 
                 updateButton.isInvisible = true
@@ -462,9 +482,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 var text = ""
 
                 fun get(regex: String): String? {
-                    return regex.toRegex().findAll(subscription.subscriptionUserinfo).mapNotNull {
-                        if (it.groupValues.size > 1) it.groupValues[1] else null
-                    }.firstOrNull()
+                    return regex.toRegex().find(subscription.subscriptionUserinfo)?.groupValues?.get(1)
                 }
 
                 try {
@@ -511,9 +529,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
             groupUser.text = subscription?.username ?: ""
 
-            runOnDefaultDispatcher {
+            lastActionJob = runOnDefaultDispatcher {
                 val size = SagerDatabase.proxyDao.countByGroup(group.id)
                 onMainDispatcher {
+                    if (!isAdded) return@onMainDispatcher
                     @Suppress("DEPRECATION") when (group.type) {
                         GroupType.BASIC -> {
                             if (size == 0L) {

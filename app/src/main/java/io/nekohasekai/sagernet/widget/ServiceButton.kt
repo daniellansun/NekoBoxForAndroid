@@ -28,7 +28,7 @@ class ServiceButton @JvmOverloads constructor(
 ) :
     FloatingActionButton(context, attrs, defStyleAttr), DynamicAnimation.OnAnimationEndListener {
 
-    private val callback = object : Animatable2Compat.AnimationCallback() {
+    internal val callback = object : Animatable2Compat.AnimationCallback() {
         override fun onAnimationEnd(drawable: Drawable) {
             super.onAnimationEnd(drawable)
             var next = animationQueue.peek() ?: return
@@ -58,12 +58,18 @@ class ServiceButton @JvmOverloads constructor(
         fun stop() = icon.stop()
     }
 
+    companion object {
+        internal var connectingDelayMs: (Context) -> Long = {
+            it.resources.getInteger(android.R.integer.config_mediumAnimTime) + 1000L
+        }
+    }
+
     private val iconStopped by lazy { AnimatedState(R.drawable.ic_service_stopped) }
     private val iconConnecting by lazy {
         AnimatedState(R.drawable.ic_service_connecting) {
             hideProgress()
             delayedAnimation = (context as LifecycleOwner).lifecycleScope.launchWhenStarted {
-                delay(context.resources.getInteger(android.R.integer.config_mediumAnimTime) + 1000L)
+                delay(connectingDelayMs(context))
                 isIndeterminate = true
                 show()
             }

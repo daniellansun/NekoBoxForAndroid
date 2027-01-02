@@ -60,7 +60,7 @@ class PreferenceBinding(
     fun writeToCache() {
         if (disable) return
         val f = try {
-            bean!!.javaClass.getField(fieldName) ?: return
+            bean!!.javaClass.getField(fieldName)
         } catch (e: Exception) {
             Logs.d("binding no field: ${e.readableMessage}")
             return

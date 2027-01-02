@@ -7,6 +7,9 @@ import android.os.Parcel;
  */
 public class ParcelizeBridge {
 
+    private ParcelizeBridge() {
+    }
+
     public static RuleEntity createRule(Parcel parcel) {
         return (RuleEntity) RuleEntity.CREATOR.createFromParcel(parcel);
     }

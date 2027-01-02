@@ -40,10 +40,12 @@ fun ByteBufferOutput.writeStringList(list: Set<String>) {
 
 fun Parcelable.marshall(): ByteArray {
     val parcel = Parcel.obtain()
-    writeToParcel(parcel, 0)
-    val bytes = parcel.marshall()
-    parcel.recycle()
-    return bytes
+    return try {
+        writeToParcel(parcel, 0)
+        parcel.marshall()
+    } finally {
+        parcel.recycle()
+    }
 }
 
 fun ByteArray.unmarshall(): Parcel {
@@ -55,7 +57,9 @@ fun ByteArray.unmarshall(): Parcel {
 
 fun <T> ByteArray.unmarshall(constructor: (Parcel) -> T): T {
     val parcel = unmarshall()
-    val result = constructor(parcel)
-    parcel.recycle()
-    return result
+    return try {
+        constructor(parcel)
+    } finally {
+        parcel.recycle()
+    }
 }

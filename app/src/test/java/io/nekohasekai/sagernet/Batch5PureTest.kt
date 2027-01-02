@@ -20,8 +20,9 @@ import io.nekohasekai.sagernet.ktx.isPlay
 import io.nekohasekai.sagernet.ktx.isPreview
 import io.nekohasekai.sagernet.plugin.PluginManager
 import io.nekohasekai.sagernet.plugin.PluginManager.loadString
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import libcore.BoxInstance
 import libcore.ExchangeContext
 import moe.matsuri.nb4a.hevtun.HevTunRuntime
@@ -142,11 +143,16 @@ class Batch5PureTest {
 
         assertFalse(LocalResolverImpl.raw())
         assertEquals(0L, LocalResolverImpl.networkHandle())
-        runBlocking {
-            LocalResolverImpl.lookup(ExchangeContext(), "ip", "localhost")
-            LocalResolverImpl.lookup(ExchangeContext(), "ip", "no-such-host.invalid")
-            delay(1500)
-        }
+        val okDone = CountDownLatch(1)
+        val okCtx = ExchangeContext().apply { onComplete = Runnable { okDone.countDown() } }
+        val nxDone = CountDownLatch(1)
+        val nxCtx = ExchangeContext().apply { onComplete = Runnable { nxDone.countDown() } }
+        LocalResolverImpl.lookup(okCtx, "ip", "localhost")
+        LocalResolverImpl.lookup(nxCtx, "ip", "no-such-host.invalid")
+        assertTrue(okDone.await(5, TimeUnit.SECONDS))
+        assertTrue(nxDone.await(5, TimeUnit.SECONDS))
+        assertTrue(okCtx.lastSuccess != null || okCtx.lastErrorCode >= 0 || okCtx.lastErrnoCode >= 0)
+        assertTrue(nxCtx.lastErrorCode == 3 || nxCtx.lastSuccess != null || nxCtx.lastErrnoCode >= 0)
         assertNotNull(TrafficData())
     }
 

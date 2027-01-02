@@ -20,6 +20,9 @@ import moe.matsuri.nb4a.utils.Util;
 
 public class SingBoxOptions {
 
+    private SingBoxOptions() {
+    }
+
     // base
 
     private static final Gson gsonSingbox = new GsonBuilder()
@@ -71,12 +74,7 @@ public class SingBoxOptions {
         public JsonElement serialize(SingBoxOption src, Type typeOfSrc, JsonSerializationContext context) {
             // 拿到原始的 delegate（默认序列化器）
             TypeAdapter<?> delegate = gsonSingbox.getDelegateAdapter(
-                    new TypeAdapterFactory() {
-                        @Override
-                        public <T> TypeAdapter<T> create(Gson gson, TypeToken<T> type) {
-                            return null; // 返回 null，表示只作为“跳过当前自定义”的 marker
-                        }
-                    },
+                    null,
                     TypeToken.get(src.getClass())
             );
             Map<String, Object> map;

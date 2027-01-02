@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.database
 
+import android.database.SQLException
 import android.database.sqlite.SQLiteCantOpenDatabaseException
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.aidl.TrafficData
@@ -8,7 +9,6 @@ import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
 import java.io.IOException
-import java.sql.SQLException
 import java.util.*
 
 

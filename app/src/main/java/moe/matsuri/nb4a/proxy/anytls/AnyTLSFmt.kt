@@ -23,18 +23,18 @@ fun buildSingBoxOutboundAnyTLSBean(bean: AnyTLSBean): SingBoxOptions.Outbound_An
             bean.certificates.blankAsNull()?.let {
                 certificate = it
             }
-            var fingerprint = bean.utlsFingerprint.blankAsNull()
+            var utlsFp = bean.utlsFingerprint.blankAsNull()
             if (!bean.realityPubKey.isNullOrBlank()) {
                 reality = SingBoxOptions.OutboundRealityOptions().apply {
                     enabled = true
                     public_key = bean.realityPubKey
                     short_id = bean.realityShortId
                 }
-                if (fingerprint.isNullOrBlank()) {
-                    fingerprint = "chrome"
+                if (utlsFp == null) {
+                    utlsFp = "chrome"
                 }
             }
-            fingerprint?.let {
+            utlsFp?.let {
                 utls = SingBoxOptions.OutboundUTLSOptions().apply {
                     enabled = true
                     fingerprint = it

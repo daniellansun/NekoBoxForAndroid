@@ -2,7 +2,7 @@ package io.nekohasekai.sagernet.database
 
 import androidx.room.TypeConverter
 
-class StringCollectionConverter {
+class StringCollectionConverter private constructor() {
     companion object {
         const val SPLIT_FLAG = ","
 

@@ -28,6 +28,10 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     lateinit var ruleListView: RecyclerView
     lateinit var ruleAdapter: RuleAdapter
     lateinit var undoManager: UndoSnackbarManager<RuleEntity>
+    internal lateinit var itemTouchCallback: ItemTouchHelper.SimpleCallback
+        private set
+    internal var pendingJob: kotlinx.coroutines.Job? = null
+        private set
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -46,7 +50,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         ruleListView.adapter = ruleAdapter
         undoManager = UndoSnackbarManager(activity, ruleAdapter)
 
-        ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START) {
+        itemTouchCallback = object : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START) {
 
             override fun getSwipeDirs(
                 recyclerView: RecyclerView,
@@ -91,7 +95,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 super.clearView(recyclerView, viewHolder)
                 ruleAdapter.commitMove()
             }
-        }).attachToRecyclerView(ruleListView)
+        }
+        ItemTouchHelper(itemTouchCallback).attachToRecyclerView(ruleListView)
     }
 
     override fun onDestroy() {
@@ -110,7 +115,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 MaterialAlertDialogBuilder(activity).setTitle(R.string.confirm)
                     .setMessage(R.string.clear_profiles_message)
                     .setPositiveButton(R.string.yes) { _, _ ->
-                        runOnDefaultDispatcher {
+                        pendingJob = runOnDefaultDispatcher {
                             SagerDatabase.rulesDao.reset()
                             DataStore.rulesFirstCreate = false
                             ruleAdapter.reload()
@@ -139,7 +144,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         }
 
         init {
-            runOnDefaultDispatcher {
+            pendingJob = runOnDefaultDispatcher {
                 reload()
             }
         }
@@ -163,8 +168,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             if (holder is DocumentHolder) {
                 holder.bind()
-            } else if (holder is RuleHolder) {
-                holder.bind(ruleList[position - 1])
+            } else {
+                (holder as RuleHolder).bind(ruleList[position - 1])
             }
         }
 
@@ -179,16 +184,19 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
 
         private val updated = HashSet<RuleEntity>()
         fun move(from: Int, to: Int) {
+            if (from == to) return
             val first = ruleList[from - 1]
             var previousOrder = first.userOrder
-            val (step, range) = if (from < to) Pair(1, from - 1 until to - 1) else Pair(-1, to downTo from - 1)
-            for (i in range) {
+            val step = if (from < to) 1 else -1
+            var i = from - 1
+            while (i != to - 1) {
                 val next = ruleList[i + step]
                 val order = next.userOrder
                 next.userOrder = previousOrder
                 previousOrder = order
                 ruleList[i] = next
                 updated.add(next)
+                i += step
             }
             first.userOrder = previousOrder
             ruleList[to - 1] = first
@@ -196,12 +204,16 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             notifyItemMoved(from, to)
         }
 
-        fun commitMove() = runOnDefaultDispatcher {
-            if (updated.isNotEmpty()) {
-                SagerDatabase.rulesDao.updateRules(updated.toList())
-                updated.clear()
-                needReload()
-            }
+        fun commitMove(): kotlinx.coroutines.Job? {
+            if (updated.isEmpty()) return null
+            val toUpdate = updated.toList()
+            updated.clear()
+            return runOnDefaultDispatcher {
+                SagerDatabase.rulesDao.updateRules(toUpdate)
+                onMainDispatcher {
+                    needReload()
+                }
+            }.also { pendingJob = it }
         }
 
         fun remove(index: Int) {
@@ -218,7 +230,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
 
         override fun commit(actions: List<Pair<Int, RuleEntity>>) {
             val rules = actions.map { it.second }
-            runOnDefaultDispatcher {
+            pendingJob = runOnDefaultDispatcher {
                 ProfileManager.deleteRules(rules)
             }
         }
@@ -301,7 +313,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 enableSwitch.setOnCheckedChangeListener(null)
                 enableSwitch.isChecked = rule.enabled
                 enableSwitch.setOnCheckedChangeListener { _, isChecked ->
-                    runOnDefaultDispatcher {
+                    pendingJob = runOnDefaultDispatcher {
                         rule.enabled = isChecked
                         SagerDatabase.rulesDao.updateRule(rule)
                         onMainDispatcher {

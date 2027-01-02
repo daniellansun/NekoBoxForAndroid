@@ -88,7 +88,8 @@ class RawUpdaterParseTest {
         val tuic = proxies.filterIsInstance<TuicBean>()
         assertEquals(4, tuic[0].protocolVersion)
         assertEquals("token", tuic[0].token)
-        assertEquals("not-an-ip.example", tuic[0].sni)
+        assertEquals("2.2.2.2", tuic[0].serverAddress)
+        assertEquals("tuic.example", tuic[0].sni)
         assertEquals("1.1.1.1", tuic[1].serverAddress)
         assertEquals("explicit.example", tuic[1].sni)
         assertEquals("bbr", tuic[1].congestionController)
@@ -349,7 +350,8 @@ class RawUpdaterParseTest {
                 password: pw
                 plugin: v2ray-plugin
                 plugin-opts:
-                  mode: "true"
+                  mode: websocket
+                  tls: true
                   host: h.example
                   path: /ray
                   mux: true
@@ -565,7 +567,7 @@ class RawUpdaterParseTest {
                 server: tuic.example
                 port: 443
                 token: token
-                ip: not-an-ip.example
+                ip: 2.2.2.2
                 skip-cert-verify: "true"
                 disable-sni: "true"
                 reduce-rtt: "true"

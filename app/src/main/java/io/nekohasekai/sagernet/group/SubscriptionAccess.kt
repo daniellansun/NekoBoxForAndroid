@@ -77,7 +77,7 @@ internal object ProductionSubscriptionClient : SubscriptionClient {
 @Volatile
 internal var readContentText: (String) -> String? = { link ->
     app.contentResolver.openInputStream(link.toUri())?.use { input ->
-        input.bufferedReader().use { it.readText() }
+        input.reader().use { it.readText() }
     }
 }
 

@@ -12,6 +12,9 @@ import moe.matsuri.nb4a.utils.JavaUtil;
 
 public class GsonConverters {
 
+    private GsonConverters() {
+    }
+
     @TypeConverter
     public static String toJson(Object value) {
         if (value instanceof Collection) {

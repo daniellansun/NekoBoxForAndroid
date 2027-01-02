@@ -22,8 +22,8 @@ import io.nekohasekai.sagernet.group.noProxiesInSubscriptionText
 import io.nekohasekai.sagernet.group.profileStore
 import io.nekohasekai.sagernet.group.readContentText
 import io.nekohasekai.sagernet.group.subscriptionClient
+import android.database.SQLException
 import java.io.IOException
-import java.sql.SQLException
 import java.util.Locale
 import kotlinx.coroutines.runBlocking
 import org.junit.After

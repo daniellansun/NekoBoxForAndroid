@@ -31,7 +31,7 @@ class Subnet(val address: InetAddress, val prefixSize: Int) : Comparable<Subnet>
             override fun compare(a: Immutable, b: Immutable): Int {
                 check(a.a.size == b.a.size)
                 for (i in a.a.indices) {
-                    val result = a.a[i].compareTo(b.a[i])
+                    val result = (a.a[i].toInt() and 0xFF).compareTo(b.a[i].toInt() and 0xFF)
                     if (result != 0) return result
                 }
                 return 0

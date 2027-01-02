@@ -141,20 +141,21 @@ public class JavaUtil {
     }
 
     @TargetApi(Build.VERSION_CODES.P)
-    static void tryLockOrRecreateFile(File file) {
-        try {
-            FileLock tryLock = lockChannel(new RandomAccessFile(file, "rw").getChannel());
+    public static void tryLockOrRecreateFile(File file) {
+        boolean recreate = false;
+        try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
+            FileLock tryLock = lockChannel(raf.getChannel());
             if (tryLock != null) {
                 tryLock.close();
             } else {
-                createFile(file, file.delete());
+                recreate = true;
             }
         } catch (Exception e) {
             e.printStackTrace();
-            boolean deleted = false;
-            if (file.exists()) {
-                deleted = file.delete();
-            }
+            recreate = true;
+        }
+        if (recreate) {
+            boolean deleted = file.exists() && file.delete();
             createFile(file, deleted);
         }
     }
@@ -173,6 +174,8 @@ public class JavaUtil {
         return Build.MANUFACTURER.contains("HUAWEI");
     }
 
+    public static volatile String activityThreadClassName = "android.app.ActivityThread";
+
     @SuppressLint("PrivateApi")
     public static String getProcessName() {
         if (Build.VERSION.SDK_INT >= 28)
@@ -182,7 +185,7 @@ public class JavaUtil {
         // Using reflection since ActivityThread is an internal API
 
         try {
-            Class<?> activityThread = Class.forName("android.app.ActivityThread");
+            Class<?> activityThread = Class.forName(activityThreadClassName);
             String methodName = "currentProcessName";
             Method getProcessName = activityThread.getDeclaredMethod(methodName);
             return (String) getProcessName.invoke(null);

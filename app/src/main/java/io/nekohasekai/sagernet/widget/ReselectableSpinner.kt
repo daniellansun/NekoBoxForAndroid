@@ -27,7 +27,7 @@ class ReselectableSpinner @JvmOverloads constructor(
         if (reselected) notifyReselected(position)
     }
 
-    private fun notifyReselected(position: Int) {
+    internal fun notifyReselected(position: Int) {
         if (position < 0) return
         onItemSelectedListener?.onItemSelected(
             this, selectedView, position, adapter?.getItemId(position) ?: 0L

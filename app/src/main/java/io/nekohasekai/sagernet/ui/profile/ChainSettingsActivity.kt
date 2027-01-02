@@ -27,6 +27,7 @@ import io.nekohasekai.sagernet.databinding.LayoutProfileBinding
 import io.nekohasekai.sagernet.fmt.internal.ChainBean
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.ui.ProfileSelectActivity
+import kotlinx.coroutines.Job
 import moe.matsuri.nb4a.Protocols.getProtocolColor
 
 class ChainSettingsActivity : ProfileSettingsActivity<ChainBean>(R.layout.layout_chain_settings) {
@@ -56,6 +57,9 @@ class ChainSettingsActivity : ProfileSettingsActivity<ChainBean>(R.layout.layout
     lateinit var configurationList: RecyclerView
     lateinit var configurationAdapter: ProxiesAdapter
     lateinit var layoutManager: LinearLayoutManager
+    internal lateinit var itemTouchCallback: ItemTouchHelper.SimpleCallback
+    internal var pendingChainJob: Job? = null
+        private set
 
     @SuppressLint("InlinedApi")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,7 +72,7 @@ class ChainSettingsActivity : ProfileSettingsActivity<ChainBean>(R.layout.layout
         configurationAdapter = ProxiesAdapter()
         configurationList.adapter = configurationAdapter
 
-        ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
+        itemTouchCallback = object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START
         ) {
             override fun getSwipeDirs(
@@ -102,7 +106,8 @@ class ChainSettingsActivity : ProfileSettingsActivity<ChainBean>(R.layout.layout
                 configurationAdapter.remove(viewHolder.bindingAdapterPosition)
             }
 
-        }).attachToRecyclerView(configurationList)
+        }
+        ItemTouchHelper(itemTouchCallback).attachToRecyclerView(configurationList)
     }
 
     override fun PreferenceFragmentCompat.viewCreated(view: View, savedInstanceState: Bundle?) {
@@ -113,7 +118,7 @@ class ChainSettingsActivity : ProfileSettingsActivity<ChainBean>(R.layout.layout
             }
         }
 
-        runOnDefaultDispatcher {
+        pendingChainJob = runOnDefaultDispatcher {
             configurationAdapter.reload()
         }
     }
@@ -121,10 +126,11 @@ class ChainSettingsActivity : ProfileSettingsActivity<ChainBean>(R.layout.layout
     inner class ProxiesAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
         suspend fun reload() {
+            proxyList.clear()
             val idList = DataStore.serverProtocol.split(",")
-                .mapNotNull { it.takeIf { it.isNotBlank() }?.toLong() }
+                .mapNotNull { it.trim().toLongOrNull() }
             if (idList.isNotEmpty()) {
-                val profiles = ProfileManager.getProfiles(idList).map { it.id to it }.toMap()
+                val profiles = ProfileManager.getProfiles(idList).associateBy { it.id }
                 for (id in idList) {
                     proxyList.add(profiles[id] ?: continue)
                 }
@@ -189,13 +195,22 @@ class ChainSettingsActivity : ProfileSettingsActivity<ChainBean>(R.layout.layout
     }
 
     fun testProfileContains(profile: ProxyEntity, anotherProfile: ProxyEntity): Boolean {
-        if (profile.type != 8 || anotherProfile.type != 8) return false
+        return testProfileContains(profile, anotherProfile, mutableSetOf())
+    }
+
+    private fun testProfileContains(
+        profile: ProxyEntity,
+        anotherProfile: ProxyEntity,
+        visited: MutableSet<Long>,
+    ): Boolean {
+        if (profile.type != ProxyEntity.TYPE_CHAIN || anotherProfile.type != ProxyEntity.TYPE_CHAIN) return false
         if (profile.id == anotherProfile.id) return true
+        if (!visited.add(profile.id)) return false
         val proxies = profile.chainBean!!.proxies
         if (proxies.contains(anotherProfile.id)) return true
         if (proxies.isNotEmpty()) {
             for (entity in ProfileManager.getProfiles(proxies)) {
-                if (testProfileContains(entity, anotherProfile)) {
+                if (testProfileContains(entity, anotherProfile, visited)) {
                     return true
                 }
             }
@@ -205,33 +220,34 @@ class ChainSettingsActivity : ProfileSettingsActivity<ChainBean>(R.layout.layout
 
     var replacing = 0
 
+    internal suspend fun handleSelectedProfile(profileId: Long) {
+        val profile = ProfileManager.getProfile(profileId) ?: return
+        if (!testProfileAllowed(profile)) {
+            onMainDispatcher {
+                MaterialAlertDialogBuilder(this@ChainSettingsActivity).setTitle(R.string.circular_reference)
+                    .setMessage(R.string.circular_reference_sum)
+                    .setPositiveButton(android.R.string.ok, null).show()
+            }
+        } else {
+            DataStore.dirty = true
+            onMainDispatcher {
+                if (replacing != 0) {
+                    proxyList[replacing - 1] = profile
+                    configurationAdapter.notifyItemChanged(replacing)
+                } else {
+                    proxyList.add(profile)
+                    configurationAdapter.notifyItemInserted(proxyList.size)
+                }
+            }
+        }
+    }
+
     val selectProfileForAdd =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { (resultCode, data) ->
-            if (resultCode == Activity.RESULT_OK) runOnDefaultDispatcher {
-                DataStore.dirty = true
-
-                val profile = ProfileManager.getProfile(
-                    data!!.getLongExtra(
-                        ProfileSelectActivity.EXTRA_PROFILE_ID, 0
-                    )
-                )!!
-
-                if (!testProfileAllowed(profile)) {
-                    onMainDispatcher {
-                        MaterialAlertDialogBuilder(this@ChainSettingsActivity).setTitle(R.string.circular_reference)
-                            .setMessage(R.string.circular_reference_sum)
-                            .setPositiveButton(android.R.string.ok, null).show()
-                    }
-                } else {
-                    configurationList.post {
-                        if (replacing != 0) {
-                            proxyList[replacing - 1] = profile
-                            configurationAdapter.notifyItemChanged(replacing)
-                        } else {
-                            proxyList.add(profile)
-                            configurationAdapter.notifyItemInserted(proxyList.size)
-                        }
-                    }
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val profileId = data.getLongExtra(ProfileSelectActivity.EXTRA_PROFILE_ID, 0L)
+                pendingChainJob = runOnDefaultDispatcher {
+                    handleSelectedProfile(profileId)
                 }
             }
         }

@@ -117,8 +117,8 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
             MaterialAlertDialogBuilder(requireContext()).setTitle("Log buffer size (kb)")
                 .setView(view)
                 .setPositiveButton(android.R.string.ok) { _, _ ->
-                    DataStore.logBufSize = view.text.toString().toInt()
-                    if (DataStore.logBufSize <= 0) DataStore.logBufSize = 50
+                    val parsed = view.text.toString().toIntOrNull() ?: 50
+                    DataStore.logBufSize = if (parsed <= 0) 50 else parsed
                     needRestart()
                 }
                 .setNegativeButton(android.R.string.cancel, null)
@@ -170,7 +170,7 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
         val hideFromRecentApps = findPreference<SwitchPreference>(Key.HIDE_FROM_RECENT_APPS)!!
         val enableClashAPI = findPreference<SwitchPreference>(Key.ENABLE_CLASH_API)!!
         enableClashAPI.setOnPreferenceChangeListener { _, newValue ->
-            (activity as MainActivity?)?.refreshNavMenu(newValue as Boolean)
+            (activity as? MainActivity)?.refreshNavMenu(newValue as Boolean)
             needReload()
             true
         }
@@ -321,21 +321,29 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
             .show()
     }
 
+    companion object {
+        @Volatile
+        internal var cacheDirProvider: () -> File = { SagerNet.application.cacheDir }
+    }
+
     private fun clearAppCache() {
         try {
-            val cacheDir = SagerNet.application.cacheDir
-            clearDirFiles(cacheDir, skipFiles = setOf("neko.log"))
-            
+            val cacheDir = cacheDirProvider()
+            val protectedFiles = setOf("neko.log")
+            clearDirFiles(cacheDir, skipFiles = protectedFiles)
+
             val parentDir = cacheDir.parentFile
             val relativeCache = File(parentDir, "cache")
-            if (relativeCache.exists() && relativeCache.isDirectory) {
-                clearDirFiles(relativeCache)
+            if (relativeCache.exists() && relativeCache.isDirectory &&
+                relativeCache.canonicalFile != cacheDir.canonicalFile
+            ) {
+                clearDirFiles(relativeCache, skipFiles = protectedFiles)
             }
-            
+
             Toast.makeText(requireContext(), R.string.clear_cache_success, Toast.LENGTH_SHORT).show()
-            
+
             Handler(Looper.getMainLooper()).postDelayed({
-                needReload()
+                if (isAdded) needReload()
             }, 500)
         } catch (e: Exception) {
             Toast.makeText(requireContext(), getString(R.string.clear_cache_failed, e.message), Toast.LENGTH_SHORT).show()
@@ -343,13 +351,13 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
         }
     }
 
-    private fun clearDirFiles(dir: File, skipFiles: Set<String> = emptySet()): Boolean {
+    internal fun clearDirFiles(dir: File, skipFiles: Set<String> = emptySet()): Boolean {
         if (dir.isDirectory) {
             val children = dir.list() ?: return true
-            
+
             for (child in children) {
                 val childFile = File(dir, child)
-                
+
                 if (child == "neko.log") {
                     try {
                         childFile.writeText("")
@@ -358,18 +366,18 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
                         e.printStackTrace()
                     }
                 }
-                
+
                 if (child in skipFiles) {
                     continue
                 }
-                
+
                 if (childFile.isDirectory) {
                     clearDirFiles(childFile, skipFiles)
                 } else {
                     childFile.delete()
                 }
             }
-            
+
             return true
         }
         return false

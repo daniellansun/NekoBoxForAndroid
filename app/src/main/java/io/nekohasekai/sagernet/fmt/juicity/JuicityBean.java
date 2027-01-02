@@ -36,7 +36,7 @@ public class JuicityBean extends AbstractBean {
         output.writeString(password);
         output.writeString(sni);
         output.writeString(pinnedCertchainSha256);
-        output.writeBoolean(allowInsecure);
+        output.writeBoolean(Boolean.TRUE.equals(allowInsecure));
     }
 
     @Override

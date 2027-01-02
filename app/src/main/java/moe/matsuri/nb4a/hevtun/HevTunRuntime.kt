@@ -18,19 +18,26 @@ object HevTunRuntime {
 
     private var running = false
 
+    private val DEFAULT_RUNNING_NATIVE: () -> Boolean = { HevTunNative.TProxyIsRunning() }
+    private val DEFAULT_START_NATIVE: (String, Int) -> Boolean =
+        { path, fd -> HevTunNative.TProxyStartService(path, fd) }
+    private val DEFAULT_STOP_NATIVE: () -> Unit = { HevTunNative.TProxyStopService() }
+
     /**
      * Native entry points. Production calls [HevTunNative]. Tests replace these
      * so the start/stop state machine can run without libhev-socks5-tunnel.so.
      */
-    internal var runningNative: () -> Boolean = { HevTunNative.TProxyIsRunning() }
-    internal var startNative: (String, Int) -> Boolean =
-        { path, fd -> HevTunNative.TProxyStartService(path, fd) }
-    internal var stopNative: () -> Unit = { HevTunNative.TProxyStopService() }
+    @Volatile
+    internal var runningNative: () -> Boolean = DEFAULT_RUNNING_NATIVE
+    @Volatile
+    internal var startNative: (String, Int) -> Boolean = DEFAULT_START_NATIVE
+    @Volatile
+    internal var stopNative: () -> Unit = DEFAULT_STOP_NATIVE
 
     internal fun resetNativeHooks() {
-        runningNative = { HevTunNative.TProxyIsRunning() }
-        startNative = { path, fd -> HevTunNative.TProxyStartService(path, fd) }
-        stopNative = { HevTunNative.TProxyStopService() }
+        runningNative = DEFAULT_RUNNING_NATIVE
+        startNative = DEFAULT_START_NATIVE
+        stopNative = DEFAULT_STOP_NATIVE
     }
 
     fun isRunning(): Boolean {

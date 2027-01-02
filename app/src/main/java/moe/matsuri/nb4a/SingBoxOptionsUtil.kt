@@ -30,47 +30,42 @@ object SingBoxOptionsUtil {
 
 }
 
+private fun MutableList<String>.cleanOrNull(): MutableList<String>? {
+    removeIf { it.isBlank() }
+    return ifEmpty { null }
+}
+
 fun SingBoxOptions.DNSRule_DefaultOptions.makeSingBoxRule(list: List<String>) {
-    rule_set = mutableListOf<String>()
-    domain = mutableListOf<String>()
-    domain_suffix = mutableListOf<String>()
-    domain_regex = mutableListOf<String>()
-    domain_keyword = mutableListOf<String>()
+    val ruleSets = mutableListOf<String>()
+    val domains = mutableListOf<String>()
+    val domainSuffixes = mutableListOf<String>()
+    val domainRegexes = mutableListOf<String>()
+    val domainKeywords = mutableListOf<String>()
     list.forEach {
         if (it.startsWith("geosite:")) {
-            rule_set.plusAssign(it)
+            ruleSets.add(it)
         } else if (it.startsWith("full:")) {
-            domain.plusAssign(it.removePrefix("full:").lowercase())
+            domains.add(it.removePrefix("full:").lowercase())
         } else if (it.startsWith("domain:")) {
-            domain_suffix.plusAssign(it.removePrefix("domain:").lowercase())
+            domainSuffixes.add(it.removePrefix("domain:").lowercase())
         } else if (it.startsWith("regexp:")) {
-            domain_regex.plusAssign(it.removePrefix("regexp:").lowercase())
+            domainRegexes.add(it.removePrefix("regexp:").lowercase())
         } else if (it.startsWith("keyword:")) {
-            domain_keyword.plusAssign(it.removePrefix("keyword:").lowercase())
+            domainKeywords.add(it.removePrefix("keyword:").lowercase())
         } else {
-            domain_suffix.plusAssign(it.lowercase())
+            domainSuffixes.add(it.lowercase())
         }
     }
-    rule_set?.removeIf { it.isNullOrBlank() }
-    domain?.removeIf { it.isNullOrBlank() }
-    domain_suffix?.removeIf { it.isNullOrBlank() }
-    domain_regex?.removeIf { it.isNullOrBlank() }
-    domain_keyword?.removeIf { it.isNullOrBlank() }
-    if (rule_set?.isEmpty() == true) rule_set = null
-    if (domain?.isEmpty() == true) domain = null
-    if (domain_suffix?.isEmpty() == true) domain_suffix = null
-    if (domain_regex?.isEmpty() == true) domain_regex = null
-    if (domain_keyword?.isEmpty() == true) domain_keyword = null
+    rule_set = ruleSets.ifEmpty { null }
+    domain = domains.cleanOrNull()
+    domain_suffix = domainSuffixes.cleanOrNull()
+    domain_regex = domainRegexes.cleanOrNull()
+    domain_keyword = domainKeywords.cleanOrNull()
 }
 
 fun SingBoxOptions.DNSRule_DefaultOptions.checkEmpty(): Boolean {
-    if (rule_set?.isNotEmpty() == true) return false
-    if (domain?.isNotEmpty() == true) return false
-    if (domain_suffix?.isNotEmpty() == true) return false
-    if (domain_regex?.isNotEmpty() == true) return false
-    if (domain_keyword?.isNotEmpty() == true) return false
-    if (user_id?.isNotEmpty() == true) return false
-    return true
+    return listOf(rule_set, domain, domain_suffix, domain_regex, domain_keyword, user_id)
+        .all { it.isNullOrEmpty() }
 }
 
 fun generateRuleSet(ruleSetString: List<String>, ruleSet: MutableList<RuleSet>) {
@@ -99,72 +94,55 @@ fun generateRuleSet(ruleSetString: List<String>, ruleSet: MutableList<RuleSet>) 
 
 fun SingBoxOptions.Rule_DefaultOptions.makeSingBoxRule(list: List<String>, isIP: Boolean) {
     if (isIP) {
-        ip_cidr = mutableListOf<String>()
-        rule_set = mutableListOf<String>()
-    } else {
-        rule_set = mutableListOf<String>()
-        domain = mutableListOf<String>()
-        domain_suffix = mutableListOf<String>()
-        domain_regex = mutableListOf<String>()
-        domain_keyword = mutableListOf<String>()
-    }
-    list.forEach {
-        if (isIP) {
+        val ipCidrs = mutableListOf<String>()
+        val ruleSets = mutableListOf<String>()
+        list.forEach {
             if (it.startsWith("geoip:")) {
                 if (it == "geoip:private") {
                     ip_is_private = true
                 } else {
-                    rule_set.plusAssign(it)
+                    ruleSets.add(it)
                 }
             } else {
-                ip_cidr.plusAssign(it)
+                ipCidrs.add(it)
             }
-            return@forEach
         }
-        if (it.startsWith("geosite:")) {
-            rule_set.plusAssign(it)
-        } else if (it.startsWith("full:")) {
-            domain.plusAssign(it.removePrefix("full:").lowercase())
-        } else if (it.startsWith("domain:")) {
-            domain_suffix.plusAssign(it.removePrefix("domain:").lowercase())
-        } else if (it.startsWith("regexp:")) {
-            domain_regex.plusAssign(it.removePrefix("regexp:").lowercase())
-        } else if (it.startsWith("keyword:")) {
-            domain_keyword.plusAssign(it.removePrefix("keyword:").lowercase())
-        } else {
-            domain_suffix.plusAssign(it.lowercase())
+        ip_cidr = ipCidrs.cleanOrNull()
+        rule_set = ruleSets.ifEmpty { null }
+    } else {
+        val ruleSets = mutableListOf<String>()
+        val domains = mutableListOf<String>()
+        val domainSuffixes = mutableListOf<String>()
+        val domainRegexes = mutableListOf<String>()
+        val domainKeywords = mutableListOf<String>()
+        list.forEach {
+            if (it.startsWith("geosite:")) {
+                ruleSets.add(it)
+            } else if (it.startsWith("full:")) {
+                domains.add(it.removePrefix("full:").lowercase())
+            } else if (it.startsWith("domain:")) {
+                domainSuffixes.add(it.removePrefix("domain:").lowercase())
+            } else if (it.startsWith("regexp:")) {
+                domainRegexes.add(it.removePrefix("regexp:").lowercase())
+            } else if (it.startsWith("keyword:")) {
+                domainKeywords.add(it.removePrefix("keyword:").lowercase())
+            } else {
+                domainSuffixes.add(it.lowercase())
+            }
         }
+        rule_set = ruleSets.ifEmpty { null }
+        domain = domains.cleanOrNull()
+        domain_suffix = domainSuffixes.cleanOrNull()
+        domain_regex = domainRegexes.cleanOrNull()
+        domain_keyword = domainKeywords.cleanOrNull()
     }
-    ip_cidr?.removeIf { it.isNullOrBlank() }
-    rule_set?.removeIf { it.isNullOrBlank() }
-    domain?.removeIf { it.isNullOrBlank() }
-    domain_suffix?.removeIf { it.isNullOrBlank() }
-    domain_regex?.removeIf { it.isNullOrBlank() }
-    domain_keyword?.removeIf { it.isNullOrBlank() }
-    if (ip_cidr?.isEmpty() == true) ip_cidr = null
-    if (rule_set?.isEmpty() == true) rule_set = null
-    if (domain?.isEmpty() == true) domain = null
-    if (domain_suffix?.isEmpty() == true) domain_suffix = null
-    if (domain_regex?.isEmpty() == true) domain_regex = null
-    if (domain_keyword?.isEmpty() == true) domain_keyword = null
 }
 
 fun SingBoxOptions.Rule_DefaultOptions.checkEmpty(): Boolean {
-    if (ip_cidr?.isNotEmpty() == true) return false
-    if (domain?.isNotEmpty() == true) return false
-    if (rule_set?.isNotEmpty() == true) return false
-    if (domain_suffix?.isNotEmpty() == true) return false
-    if (domain_regex?.isNotEmpty() == true) return false
-    if (domain_keyword?.isNotEmpty() == true) return false
-    if (user_id?.isNotEmpty() == true) return false
-    if (protocol?.isNotEmpty() == true) return false
-    //
-    if (port?.isNotEmpty() == true) return false
-    if (port_range?.isNotEmpty() == true) return false
-    if (source_ip_cidr?.isNotEmpty() == true) return false
-    //
-    if (!_hack_custom_config.isNullOrBlank()) return false
-    return true
+    return listOf(
+        ip_cidr, domain, rule_set, domain_suffix, domain_regex, domain_keyword,
+        user_id, protocol, port, port_range, source_ip_cidr
+    ).all { it.isNullOrEmpty() } && _hack_custom_config.isNullOrBlank()
 }
 
 fun processRulesetUrl(origUrl: String): Pair<String, Boolean> {

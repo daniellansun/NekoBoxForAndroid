@@ -64,19 +64,23 @@ fun buildSingBoxOutboundJuicityBean(bean: JuicityBean): Outbound_JuicityOptions 
         uuid = bean.uuid
         password = bean.password
 
+        val pinnedHash = if (bean.pinnedCertchainSha256.isNotBlank()) {
+            normalizePinnedCertChainHash(bean.pinnedCertchainSha256.listByLineOrComma().firstOrNull())
+        } else {
+            null
+        }
+
         // Create TLS options object
         tls = SingBoxOptions.OutboundTLSOptions().apply {
             enabled = true
             if (bean.sni.isNotBlank()) {
                 server_name = bean.sni
             }
-            insecure = bean.allowInsecure || configSource.globalAllowInsecure || bean.pinnedCertchainSha256.isNotBlank()
+            insecure = bean.allowInsecure || configSource.globalAllowInsecure || pinnedHash != null
         }
 
-        if (bean.pinnedCertchainSha256.isNotBlank()) {
-            normalizePinnedCertChainHash(bean.pinnedCertchainSha256.listByLineOrComma().firstOrNull())?.let {
-                pin_cert_sha256 = it
-            }
+        if (pinnedHash != null) {
+            pin_cert_sha256 = pinnedHash
         }
     }
 }
@@ -84,7 +88,7 @@ fun buildSingBoxOutboundJuicityBean(bean: JuicityBean): Outbound_JuicityOptions 
 private fun normalizePinnedCertChainHash(rawHash: String?): String? {
     val certChainHash = rawHash?.replace(":", "")?.takeIf { it.isNotEmpty() } ?: return null
     return when {
-        certChainHash.length == 64 -> Base64.getUrlEncoder()
+        certChainHash.length == 64 && certChainHash.all { it.digitToIntOrNull(16) != null } -> Base64.getUrlEncoder()
             .encodeToString(certChainHash.chunked(2).map { chunk -> chunk.toInt(16).toByte() }.toByteArray())
         else -> certChainHash.replace('/', '_').replace('+', '-')
     }

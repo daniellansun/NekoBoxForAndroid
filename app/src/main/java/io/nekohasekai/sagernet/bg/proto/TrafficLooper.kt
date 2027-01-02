@@ -106,12 +106,16 @@ class TrafficLooper
         Logs.d("finally traffic post done")
     }
 
+    internal var delayFn: suspend (Long) -> Unit = { delay(it) }
+    internal var nowMillis: () -> Long = { System.currentTimeMillis() }
+
     fun start() {
+        if (job?.isActive == true) return
         job = sc.launch { loop() }
     }
 
-    var selectorNowId = -114514L
-    var selectorNowFakeTag = ""
+    private var selectorNowId = -114514L
+    private var selectorNowFakeTag = ""
 
     suspend fun selectMain(id: Long) = withStateLock {
         selectMainLocked(id)
@@ -121,23 +125,35 @@ class TrafficLooper
         Logs.d("select traffic count $TAG_PROXY to $id, old id is $selectorNowId")
         val oldData = idMap[selectorNowId]
         val newData = idMap[id] ?: return
-        oldData?.apply {
-            tag = selectorNowFakeTag
-            ignore = true
-            // post traffic when switch
-            if (DataStore.profileTrafficStatistics) {
-                data.proxy?.config?.trafficMap?.get(tag)?.firstOrNull()?.let {
-                    it.rx = rx
-                    it.tx = tx
-                    ProfileManager.updateTraffic(it.id, it.rx, it.tx)
+        val trafficMap = data.proxy?.config?.trafficMap
+        oldData?.let {
+            val oldTag = selectorNowFakeTag
+            it.tag = oldTag
+            it.ignore = true
+            val ents = trafficMap?.get(oldTag)
+            if (ents != null) {
+                for (ent in ents) {
+                    val item = idMap[ent.id] ?: continue
+                    item.tag = oldTag
+                    item.ignore = true
+                    if (DataStore.profileTrafficStatistics) {
+                        ent.rx = item.rx
+                        ent.tx = item.tx
+                        ProfileManager.updateTraffic(ent.id, ent.rx, ent.tx)
+                    }
                 }
             }
         }
-        selectorNowFakeTag = newData.tag
+        val newTag = newData.tag
+        selectorNowFakeTag = newTag
         selectorNowId = id
-        newData.apply {
-            tag = TAG_PROXY
-            ignore = false
+        newData.tag = TAG_PROXY
+        newData.ignore = false
+        trafficMap?.get(newTag)?.forEach { ent ->
+            idMap[ent.id]?.let { item ->
+                item.tag = TAG_PROXY
+                item.ignore = false
+            }
         }
     }
 
@@ -200,12 +216,12 @@ class TrafficLooper
         while (currentCoroutineContext().isActive) {
             val proxy = data.proxy
             if (proxy == null) {
-                delay(delayMs)
+                delayFn(delayMs)
                 continue
             }
             if (!proxy.isInitialized()) {
                 // Spinning here pegs a core until init finishes or the job is cancelled.
-                delay(delayMs)
+                delayFn(delayMs)
                 continue
             }
 
@@ -214,6 +230,7 @@ class TrafficLooper
             val snapshot = withStateLock {
                 if (trafficUpdater == null) {
                     idMap.clear()
+                    tagMap.clear()
                     idMap[-1] = itemBypass
                     //
                     val tags = hashSetOf(TAG_PROXY, TAG_BYPASS)
@@ -238,7 +255,9 @@ class TrafficLooper
                     }
                     //
                     trafficUpdater = TrafficUpdater(
-                        box = proxy.box, items = idMap.values.toList()
+                        box = proxy.box,
+                        items = idMap.values.toList(),
+                        nowMillis = nowMillis,
                     )
                     proxy.box.setV2rayStats(tags.joinToString("\n"))
                 }
@@ -329,7 +348,7 @@ class TrafficLooper
                 lastPostedSpeed = snapshot.speed
             }
 
-            delay(delayMs)
+            delayFn(delayMs)
         }
     }
 }

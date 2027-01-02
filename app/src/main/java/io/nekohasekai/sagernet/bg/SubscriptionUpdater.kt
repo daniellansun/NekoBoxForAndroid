@@ -36,11 +36,17 @@ object SubscriptionUpdater {
         if (subscriptions.isEmpty()) return
 
         // PeriodicWorkRequest.MIN_PERIODIC_INTERVAL_MILLIS
-        var minDelay =
-            subscriptions.minByOrNull { it.subscription!!.autoUpdateDelay }!!.subscription!!.autoUpdateDelay.toLong()
+        var minDelay = Long.MAX_VALUE
+        for (group in subscriptions) {
+            val delayMinutes = group.subscription!!.autoUpdateDelay.toLong()
+            if (delayMinutes < minDelay) minDelay = delayMinutes
+        }
         val now = System.currentTimeMillis() / 1000L
-        var minInitDelay =
-            subscriptions.minOf { now - it.subscription!!.lastUpdated - (minDelay * 60) }
+        var minInitDelay = Long.MAX_VALUE
+        for (group in subscriptions) {
+            val candidate = now - group.subscription!!.lastUpdated - (minDelay * 60)
+            if (candidate < minInitDelay) minInitDelay = candidate
+        }
         if (minDelay < 15) minDelay = 15
         if (minInitDelay > 60) minInitDelay = 60
 
@@ -60,9 +66,9 @@ object SubscriptionUpdater {
         appContext: Context, params: WorkerParameters
     ) : CoroutineWorker(appContext, params) {
 
-        val nm = NotificationManagerCompat.from(applicationContext)
+        private val nm = NotificationManagerCompat.from(applicationContext)
 
-        val notification = NotificationCompat.Builder(applicationContext, "service-subscription")
+        private val notification = NotificationCompat.Builder(applicationContext, "service-subscription")
             .setWhen(0)
             .setTicker(applicationContext.getString(R.string.forward_success))
             .setContentTitle(applicationContext.getString(R.string.subscription_update))
@@ -77,7 +83,7 @@ object SubscriptionUpdater {
                 subscriptions = subscriptions.filter { !it.subscription!!.updateWhenConnectedOnly }
             }
 
-            if (subscriptions.isNotEmpty()) for (profile in subscriptions) {
+            for (profile in subscriptions) {
                 val subscription = profile.subscription!!
 
                 if (((System.currentTimeMillis() / 1000).toInt() - subscription.lastUpdated) < subscription.autoUpdateDelay * 60) {

@@ -83,7 +83,7 @@ object CrashHandler : Thread.UncaughtExceptionHandler {
             report += "Settings: \n"
             for (pair in PublicDatabase.kvPairDao.all()) {
                 report += "\n"
-                report += settingReportLine(pair.key, pair.toString())
+                report += formatSettingLine(pair.key, pair.toString())
             }
         } catch (e: Exception) {
             report += "Export settings failed: " + formatThrowable(e)
@@ -94,7 +94,22 @@ object CrashHandler : Thread.UncaughtExceptionHandler {
         return report
     }
 
-    private fun getSystemProperties(): Properties {
+    internal fun formatSettingLine(key: String, value: String): String {
+        val normalized = key.lowercase(Locale.ROOT)
+        if (normalized.contains("username") || normalized == "webdavserver" || normalized == "webdavpath") {
+            return "$key: [redacted]"
+        }
+        return settingReportLine(key, value)
+    }
+
+    internal var getpropCommand: List<String> = listOf("/system/bin/getprop")
+    internal var getpropProcessStarter: () -> Process = {
+        ProcessBuilder(getpropCommand)
+            .redirectErrorStream(true)
+            .start()
+    }
+
+    internal fun getSystemProperties(): Properties {
         val systemProperties = Properties()
 
         // getprop commands returns values in the format `[key]: [value]`
@@ -107,21 +122,18 @@ object CrashHandler : Thread.UncaughtExceptionHandler {
         val propertiesPattern = Pattern.compile("^\\[([^]]+)]: \\[(.+)]$")
         var process: Process? = null
         try {
-            process = ProcessBuilder().command("/system/bin/getprop")
-                .redirectErrorStream(true)
-                .start()
-            BufferedReader(InputStreamReader(process.inputStream)).use { bufferedReader ->
+            process = getpropProcessStarter()
+            val bufferedReader = BufferedReader(InputStreamReader(process.inputStream))
+            try {
                 var line: String?
                 while (bufferedReader.readLine().also { line = it } != null) {
-                    val matcher = propertiesPattern.matcher(line)
+                    val matcher = propertiesPattern.matcher(line!!)
                     if (matcher.matches()) {
-                        val key = matcher.group(1)
-                        val value = matcher.group(2)
-                        if (key != null && value != null && key.isNotEmpty() && value.isNotEmpty()) {
-                            systemProperties[key] = value
-                        }
+                        systemProperties[matcher.group(1)!!] = matcher.group(2)!!
                     }
                 }
+            } finally {
+                bufferedReader.close()
             }
         } catch (e: IOException) {
             Logs.e(
@@ -141,7 +153,7 @@ object CrashHandler : Thread.UncaughtExceptionHandler {
         return systemProperties
     }
 
-    private fun getSystemPropertyWithAndroidAPI(property: String): String? {
+    internal fun getSystemPropertyWithAndroidAPI(property: String): String? {
         return try {
             System.getProperty(property)
         } catch (e: Exception) {

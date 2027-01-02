@@ -15,16 +15,12 @@ fun ShadowsocksBean.fixPluginName() {
 fun parseShadowsocks(url: String): ShadowsocksBean {
 
     if (url.substringBefore("#").contains("@")) {
-        var link = url.replace("ss://", "https://").toHttpUrlOrNull() ?: error(
+        val link = url.replace("ss://", "https://").toHttpUrlOrNull() ?: error(
             "invalid ss-android link $url"
         )
 
-        if (link.username.isBlank()) { // fix justmysocks's shit link
-            link = (("https://" + url.substringAfter("ss://")
-                .substringBefore("#")
-                .decodeBase64UrlSafe()).toHttpUrlOrNull()
-                ?: error("invalid jms link $url")
-                    ).newBuilder().fragment(url.substringAfter("#")).build()
+        if (link.username.isBlank()) {
+            error("invalid ss-android link $url")
         }
 
         // ss-android style
@@ -47,7 +43,7 @@ fun parseShadowsocks(url: String): ShadowsocksBean {
             serverAddress = link.host
             serverPort = link.port
             method = methodAndPswd.substringBefore(":")
-            password = methodAndPswd.substringAfter(":")
+            password = methodAndPswd.substringAfter(":", "")
             plugin = link.queryParameter("plugin") ?: ""
             name = link.fragment
             fixPluginName()
@@ -67,7 +63,7 @@ fun parseShadowsocks(url: String): ShadowsocksBean {
             method = link.username
             password = link.password
             plugin = ""
-            val remarks = url.substringAfter("#").unUrlSafe()
+            val remarks = url.substringAfter("#", "").unUrlSafe()
             if (remarks.isNotBlank()) name = remarks
         }
     }
@@ -101,7 +97,7 @@ fun JSONObject.parseShadowsocks(): ShadowsocksBean {
         name = optString("remarks", "")
 
         val pId = getStr("plugin")
-        if (!pId.isNullOrBlank()) {
+        if (pId != null) {
             plugin = pId + ";" + optString("plugin_opts", "")
         }
     }
@@ -116,7 +112,7 @@ fun buildSingBoxOutboundShadowsocksBean(bean: ShadowsocksBean): SingBoxOptions.O
         method = bean.method
         if (bean.plugin.isNotBlank()) {
             plugin = bean.plugin.substringBefore(";")
-            plugin_opts = bean.plugin.substringAfter(";")
+            plugin_opts = bean.plugin.substringAfter(";", "")
             if (plugin == "none") {
                 plugin = null
                 plugin_opts = null

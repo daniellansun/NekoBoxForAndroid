@@ -110,17 +110,13 @@ public class TrojanGoBean extends AbstractBean {
         output.writeString(password);
         output.writeString(sni);
         output.writeString(type);
-        //noinspection SwitchStatementWithTooFewBranches
-        switch (type) {
-            case "ws": {
-                output.writeString(host);
-                output.writeString(path);
-                break;
-            }
+        if ("ws".equals(type)) {
+            output.writeString(host);
+            output.writeString(path);
         }
         output.writeString(encryption);
         output.writeString(plugin);
-        output.writeBoolean(allowInsecure);
+        output.writeBoolean(Boolean.TRUE.equals(allowInsecure));
     }
 
     @Override
@@ -131,13 +127,9 @@ public class TrojanGoBean extends AbstractBean {
         password = input.readString();
         sni = input.readString();
         type = input.readString();
-        //noinspection SwitchStatementWithTooFewBranches
-        switch (type) {
-            case "ws": {
-                host = input.readString();
-                path = input.readString();
-                break;
-            }
+        if ("ws".equals(type)) {
+            host = input.readString();
+            path = input.readString();
         }
         encryption = input.readString();
         plugin = input.readString();

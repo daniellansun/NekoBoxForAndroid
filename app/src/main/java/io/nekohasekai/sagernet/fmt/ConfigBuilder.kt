@@ -19,6 +19,7 @@ import io.nekohasekai.sagernet.fmt.tuic.TuicBean
 import io.nekohasekai.sagernet.fmt.tuic.buildSingBoxOutboundTuicBean
 import io.nekohasekai.sagernet.fmt.juicity.JuicityBean
 import io.nekohasekai.sagernet.fmt.juicity.buildSingBoxOutboundJuicityBean
+import io.nekohasekai.sagernet.fmt.naive.NaiveBean
 import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.fmt.v2ray.buildSingBoxOutboundStandardV2RayBean
 import io.nekohasekai.sagernet.fmt.shadowsocksr.ShadowsocksRBean
@@ -53,14 +54,14 @@ const val TAG_DNS_HOSTS = "dns-hosts"
 const val LOCALHOST = "127.0.0.1"
 
 class ConfigBuildResult(
-    var config: String,
-    var externalIndex: List<IndexEntity>,
-    var mainEntId: Long,
-    var trafficMap: Map<String, List<ProxyEntity>>,
-    var profileTagMap: Map<Long, String>,
+    val config: String,
+    val externalIndex: List<IndexEntity>,
+    val mainEntId: Long,
+    val trafficMap: Map<String, List<ProxyEntity>>,
+    val profileTagMap: Map<Long, String>,
     val selectorGroupId: Long,
 ) {
-    data class IndexEntity(var chain: LinkedHashMap<Int, ProxyEntity>)
+    data class IndexEntity(val chain: LinkedHashMap<Int, ProxyEntity>)
 }
 
 private fun sanitizeDnsEntry(value: String): String {
@@ -87,12 +88,54 @@ private fun serverHostOf(bean: AbstractBean): String? {
     if (bean is ConfigBean) {
         return try {
             val map = gson.fromJson(bean.config, mutableMapOf<String, Any>().javaClass)
-            map["server"]?.toString()?.takeIf { it.isNotBlank() } ?: fallback
+            map?.get("server")?.toString()?.takeIf { it.isNotBlank() } ?: fallback
         } catch (_: Exception) {
             fallback
         }
     }
     return fallback
+}
+
+internal fun buildInternalOutbound(bean: AbstractBean): SingBoxOption = when (bean) {
+    is ConfigBean -> CustomSingBoxOption(bean.config)
+
+    is ShadowTLSBean -> // before StandardV2RayBean
+        buildSingBoxOutboundShadowTLSBean(bean)
+
+    is StandardV2RayBean -> // http/trojan/vmess/vless
+        buildSingBoxOutboundStandardV2RayBean(bean)
+
+    is HysteriaBean ->
+        buildSingBoxOutboundHysteriaBean(bean)
+
+    is TuicBean ->
+        buildSingBoxOutboundTuicBean(bean)
+
+    is JuicityBean ->
+        buildSingBoxOutboundJuicityBean(bean)
+
+    is SOCKSBean ->
+        buildSingBoxOutboundSocksBean(bean)
+
+    is ShadowsocksBean ->
+        buildSingBoxOutboundShadowsocksBean(bean)
+
+    is ShadowsocksRBean ->
+        buildSingBoxOutboundShadowsocksRBean(bean)
+
+    is WireGuardBean ->
+        buildSingBoxOutboundWireguardBean(bean)
+
+    is SSHBean ->
+        buildSingBoxOutboundSSHBean(bean)
+
+    is AnyTLSBean ->
+        buildSingBoxOutboundAnyTLSBean(bean)
+
+    is SnellBean ->
+        buildSingBoxOutboundSnellBean(bean)
+
+    else -> throw IllegalStateException("can't reach")
 }
 
 fun buildConfig(
@@ -432,48 +475,7 @@ fun buildConfig(
                     }
                 } else {
                     // internal outbound
-
-                    currentOutbound = when (bean) {
-                        is ConfigBean -> CustomSingBoxOption(bean.config) as SingBoxOption
-
-                        is ShadowTLSBean -> // before StandardV2RayBean
-                            buildSingBoxOutboundShadowTLSBean(bean)
-
-                        is StandardV2RayBean -> // http/trojan/vmess/vless
-                            buildSingBoxOutboundStandardV2RayBean(bean)
-
-                        is HysteriaBean ->
-                            buildSingBoxOutboundHysteriaBean(bean)
-
-                        is TuicBean ->
-                            buildSingBoxOutboundTuicBean(bean)
-
-                        is JuicityBean ->
-                            buildSingBoxOutboundJuicityBean(bean)
-
-                        is SOCKSBean ->
-                            buildSingBoxOutboundSocksBean(bean)
-
-                        is ShadowsocksBean ->
-                            buildSingBoxOutboundShadowsocksBean(bean)
-
-                        is ShadowsocksRBean ->
-                            buildSingBoxOutboundShadowsocksRBean(bean)
-
-                        is WireGuardBean ->
-                            buildSingBoxOutboundWireguardBean(bean)
-
-                        is SSHBean ->
-                            buildSingBoxOutboundSSHBean(bean)
-
-                        is AnyTLSBean ->
-                            buildSingBoxOutboundAnyTLSBean(bean)
-
-                        is SnellBean ->
-                            buildSingBoxOutboundSnellBean(bean)
-
-                        else -> throw IllegalStateException("can't reach")
-                    }
+                    currentOutbound = buildInternalOutbound(bean)
 
                     // internal mux
                     if (!muxApplied) {
@@ -496,12 +498,14 @@ fun buildConfig(
                 // internal & external
                 currentOutbound.apply {
                     // udp over tcp
-                    try {
-                        val sUoT = bean.javaClass.getField("sUoT").get(bean)
-                        if (sUoT is Boolean && sUoT) {
-                            _hack_config_map["udp_over_tcp"] = true
-                        }
-                    } catch (_: Exception) {
+                    val useUdpOverTcp = when (bean) {
+                        is ShadowsocksBean -> bean.sUoT == true
+                        is SOCKSBean -> bean.sUoT == true
+                        is NaiveBean -> bean.sUoT == true
+                        else -> false
+                    }
+                    if (useUdpOverTcp) {
+                        _hack_config_map["udp_over_tcp"] = true
                     }
 
                     // domain_strategy
@@ -528,7 +532,7 @@ fun buildConfig(
                     var needExternal = true
                     if (index == profileList.lastIndex) {
                         val pluginId = when (bean) {
-                            is HysteriaBean -> if (bean.protocolVersion == 1) "hysteria-plugin" else "hysteria2-plugin"
+                            is HysteriaBean -> if (bean.protocolVersion.toInt() == 1) "hysteria-plugin" else "hysteria2-plugin"
                             else -> ""
                         }
                         if (configSource.usesMatsuriExe(pluginId)) {
@@ -603,7 +607,7 @@ fun buildConfig(
             tagMap[key] = buildChain(key, p)
         }
 
-        val mainProxyTag = (if (buildSelector) TAG_PROXY else tagMap[proxy.id]) ?: TAG_PROXY
+        val mainProxyTag = if (buildSelector) TAG_PROXY else tagMap.getValue(proxy.id)
 
         // 在应用用户规则之前检查全局模式
         if (!forTest && configSource.globalMode) {
@@ -748,15 +752,11 @@ fun buildConfig(
                                 userDNSRuleList += makeDnsRuleObj().apply { server = "dns-direct" }
                             }
 
-                            if (rule_set != null && rulesetTags.isNotEmpty()) {
-                                for (tag in rule_set) {
-                                    // 只处理ruleset标签，且必须是非IP类型
-                                    val tagInfo = rulesetTags.find { it.first == tag }
-                                    if (tag.startsWith("ruleset-") && tagInfo != null && !tagInfo.second) {
-                                        userDNSRuleList += DNSRule_DefaultOptions().apply {
-                                            rule_set = mutableListOf(tag)
-                                            server = "dns-direct"
-                                        }
+                            for ((tag, isIpRuleset) in rulesetTags) {
+                                if (!isIpRuleset) {
+                                    userDNSRuleList += DNSRule_DefaultOptions().apply {
+                                        rule_set = mutableListOf(tag)
+                                        server = "dns-direct"
                                     }
                                 }
                             }
@@ -775,22 +775,19 @@ fun buildConfig(
                                 }
                             }
 
-                            if (rule_set != null && rulesetTags.isNotEmpty()) {
-                                for (tag in rule_set) {
-                                    val tagInfo = rulesetTags.find { it.first == tag }
-                                    if (tag.startsWith("ruleset-") && tagInfo != null && !tagInfo.second) {
-                                        if (useFakeDns) {
-                                            userDNSRuleList += DNSRule_DefaultOptions().apply {
-                                                rule_set = mutableListOf(tag)
-                                                server = "dns-fake"
-                                                inbound = listOf(deviceInboundTag)
-                                                query_type = listOf("A", "AAAA")
-                                            }
-                                        } else {
-                                            userDNSRuleList += DNSRule_DefaultOptions().apply {
-                                                rule_set = mutableListOf(tag)
-                                                server = "dns-remote"
-                                            }
+                            for ((tag, isIpRuleset) in rulesetTags) {
+                                if (!isIpRuleset) {
+                                    if (useFakeDns) {
+                                        userDNSRuleList += DNSRule_DefaultOptions().apply {
+                                            rule_set = mutableListOf(tag)
+                                            server = "dns-fake"
+                                            inbound = listOf(deviceInboundTag)
+                                            query_type = listOf("A", "AAAA")
+                                        }
+                                    } else {
+                                        userDNSRuleList += DNSRule_DefaultOptions().apply {
+                                            rule_set = mutableListOf(tag)
+                                            server = "dns-remote"
                                         }
                                     }
                                 }
@@ -805,15 +802,12 @@ fun buildConfig(
                                 }
                             }
 
-                            if (rule_set != null && rulesetTags.isNotEmpty()) {
-                                for (tag in rule_set) {
-                                    val tagInfo = rulesetTags.find { it.first == tag }
-                                    if (tag.startsWith("ruleset-") && tagInfo != null && !tagInfo.second) {
-                                        userDNSRuleList += DNSRule_DefaultOptions().apply {
-                                            rule_set = mutableListOf(tag)
-                                            server = "dns-block"
-                                            disable_cache = true
-                                        }
+                            for ((tag, isIpRuleset) in rulesetTags) {
+                                if (!isIpRuleset) {
+                                    userDNSRuleList += DNSRule_DefaultOptions().apply {
+                                        rule_set = mutableListOf(tag)
+                                        server = "dns-block"
+                                        disable_cache = true
                                     }
                                 }
                             }
@@ -831,7 +825,7 @@ fun buildConfig(
                 }
 
                 if (!ruleObj.checkEmpty()) {
-                    if (ruleObj.outbound.isNullOrBlank()) {
+                    if (ruleObj.outbound.isBlank()) {
                         configSource.warnMissingOutbound(rule.displayName())
                     } else {
                         // block 改用新的写法
@@ -847,9 +841,7 @@ fun buildConfig(
         }
 
         // 对 rule_set tag 去重
-        if (route.rule_set != null) {
-            route.rule_set = route.rule_set.distinctBy { it.tag }
-        }
+        route.rule_set = route.rule_set.distinctBy { it.tag }
 
         for (freedom in arrayOf(TAG_DIRECT, TAG_BYPASS)) outbounds.add(Outbound().apply {
             tag = freedom
@@ -874,16 +866,7 @@ fun buildConfig(
 
         // Bypass Lookup for the first profile
         bypassDNSBeans.forEach {
-            var serverAddr = it.serverAddress
-
-            if (it is ConfigBean) {
-                var config = mutableMapOf<String, Any>()
-                config = gson.fromJson(it.config, config.javaClass)
-                config["server"]?.apply {
-                    serverAddr = toString()
-                }
-            }
-
+            val serverAddr = serverHostOf(it) ?: return@forEach
             if (!serverAddr.isIpAddress()) {
                 if (!isExclusiveCustomHost(serverAddr)) {
                     domainListDNSDirectForce.add("full:${serverAddr}")
@@ -1012,10 +995,10 @@ fun buildConfig(
                 })
             }
             perGroupResolver.forEach { (gid, resolver) ->
-                val hosts = perGroupServerHosts[gid]
-                    ?.filter { it.isNotBlank() && isExclusiveCustomHost(it) }
-                    ?.map { "full:$it" }
-                if (hosts.isNullOrEmpty()) return@forEach
+                val hosts = perGroupServerHosts.getValue(gid)
+                    .filter { isExclusiveCustomHost(it) }
+                    .map { "full:$it" }
+                if (hosts.isEmpty()) return@forEach
 
                 val serverTag = "dns-sub-$gid"
                 dns.servers.add(DNSServerOptions().apply {

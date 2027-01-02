@@ -14,13 +14,21 @@ class StunActivity : ThemedActivity() {
 
     private lateinit var binding: LayoutStunBinding
 
+    companion object {
+        @Volatile
+        internal var stunTester: (String) -> libcore.StunResult? = { Libcore.stunTest(it) }
+    }
+
+    internal var testJob: kotlinx.coroutines.Job? = null
+        private set
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         binding = LayoutStunBinding.inflate(layoutInflater)
         setContentView(binding.root)
         setSupportActionBar(findViewById(R.id.toolbar))
-        supportActionBar?.apply {
+        supportActionBar!!.apply {
             setTitle(R.string.stun_test)
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.baseline_arrow_back_24)
@@ -31,27 +39,32 @@ class StunActivity : ThemedActivity() {
     }
 
     fun doTest() {
+        val server = binding.natStunServer.text.toString()
         binding.waitLayout.isVisible = true
-        runOnDefaultDispatcher {
+        testJob = runOnDefaultDispatcher {
             val result = try {
-                val _result = Libcore.stunTest(binding.natStunServer.text.toString())
-                if (_result!!.success) {
-                    _result.text
+                val stunResult = stunTester(server)
+                    ?: throw Exception("STUN test returned null")
+                if (stunResult.success) {
+                    stunResult.text
                 } else {
-                    throw Exception(_result.text)
+                    throw Exception(stunResult.text.takeIf { !it.isNullOrBlank() } ?: "STUN test failed")
                 }
             } catch (e: Exception) {
                 onMainDispatcher {
-                    AlertDialog.Builder(this@StunActivity)
-                        .setTitle(R.string.error_title)
-                        .setMessage(e.readableMessage)
-                        .setPositiveButton(android.R.string.ok) { _, _ ->
-                            finish()
-                        }
-                        .setOnCancelListener {
-                            finish()
-                        }
-                        .runCatching { show() }
+                    binding.waitLayout.isVisible = false
+                    if (!isFinishing && !isDestroyed) {
+                        AlertDialog.Builder(this@StunActivity)
+                            .setTitle(R.string.error_title)
+                            .setMessage(e.readableMessage)
+                            .setPositiveButton(android.R.string.ok) { _, _ ->
+                                finish()
+                            }
+                            .setOnCancelListener {
+                                finish()
+                            }
+                            .show()
+                    }
                 }
                 return@runOnDefaultDispatcher
             }

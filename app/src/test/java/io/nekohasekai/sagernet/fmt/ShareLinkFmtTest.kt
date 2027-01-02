@@ -418,8 +418,7 @@ class ShareLinkFmtTest {
         assertEquals("pub", anyOut.tls.reality.public_key)
         assertNotNull(anyOut.tls.utls)
         assertEquals(true, anyOut.tls.utls.enabled)
-        // `fingerprint = it` inside apply assigns the outer local, so the UTLS field stays unset.
-        assertNull(anyOut.tls.utls.fingerprint)
+        assertEquals("chrome", anyOut.tls.utls.fingerprint)
         assertEquals(
             listOf("-----BEGIN ECH CONFIGS-----", "abcdef", "-----END ECH CONFIGS-----"),
             anyOut.tls.ech.config
@@ -435,7 +434,7 @@ class ShareLinkFmtTest {
         )
         assertNotNull(echReady.tls.utls)
         assertEquals(true, echReady.tls.utls.enabled)
-        assertNull(echReady.tls.utls.fingerprint)
+        assertEquals("firefox", echReady.tls.utls.fingerprint)
         assertEquals(listOf("-----BEGIN ECH CONFIGS-----\nraw"), echReady.tls.ech.config)
         assertNull(echReady.tls.reality)
         assertEquals(any.withDefaults(), any.withDefaults().clone())

@@ -36,14 +36,20 @@ class ScannerActivity : ThemedActivity(),
     lateinit var binding: LayoutScannerBinding
     lateinit var cameraScan: CameraScan
 
+    internal fun reportShortcutUsed(sm: ShortcutManager?) {
+        if (Build.VERSION.SDK_INT >= 25) {
+            sm?.reportShortcutUsed("scan")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (Build.VERSION.SDK_INT >= 25) getSystemService<ShortcutManager>()!!.reportShortcutUsed("scan")
+        reportShortcutUsed(getSystemService())
         binding = LayoutScannerBinding.inflate(layoutInflater)
         setContentView(binding.root)
         setSupportActionBar(findViewById(R.id.toolbar))
-        supportActionBar?.apply {
+        supportActionBar!!.apply {
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
         }
@@ -59,10 +65,13 @@ class ScannerActivity : ThemedActivity(),
         return true
     }
 
-    val importCodeFile = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) {
-        runOnDefaultDispatcher {
+    internal var pendingJob: kotlinx.coroutines.Job? = null
+        private set
+
+    val importCodeFile = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        pendingJob = runOnDefaultDispatcher {
             try {
-                it.forEachTry { uri ->
+                uris.forEachTry { uri ->
                     val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         ImageDecoder.decodeBitmap(
                             ImageDecoder.createSource(
@@ -77,12 +86,16 @@ class ScannerActivity : ThemedActivity(),
                             contentResolver, uri
                         )
                     }
-                    val result = CodeUtils.parseCodeResult(bitmap)
-                    onMainDispatcher {
-                        onScanResultCallback(result, true)
+                    val result = try {
+                        CodeUtils.parseCodeResult(bitmap)
+                    } finally {
+                        bitmap.recycle()
                     }
+                    processScanResult(result)
                 }
-                finish()
+                onMainDispatcher {
+                    finish()
+                }
             } catch (e: Exception) {
                 Logs.w(e)
                 onMainDispatcher {
@@ -101,8 +114,8 @@ class ScannerActivity : ThemedActivity(),
         }
     }
 
-    var finished = AtomicBoolean(false)
-    var importedN = AtomicInteger(0)
+    val finished = AtomicBoolean(false)
+    val importedN = AtomicInteger(0)
 
     /**
      * 接收扫码结果回调
@@ -116,40 +129,46 @@ class ScannerActivity : ThemedActivity(),
     fun onScanResultCallback(result: Result?, multi: Boolean): Boolean {
         if (!multi && finished.getAndSet(true)) return true
         if (!multi) finish()
-        runOnDefaultDispatcher {
-            try {
-                val text = result?.text ?: throw Exception("QR code not found")
-                val results = RawUpdater.parseRaw(text)
-                if (!results.isNullOrEmpty()) {
-                    val currentGroupId = DataStore.selectedGroupForImport()
-                    if (DataStore.selectedGroup != currentGroupId) {
-                        DataStore.selectedGroup = currentGroupId
-                    }
+        pendingJob = runOnDefaultDispatcher {
+            processScanResult(result)
+        }
+        return true
+    }
 
-                    for (profile in results) {
-                        ProfileManager.createProfile(currentGroupId, profile)
-                        importedN.addAndGet(1)
-                    }
-                } else {
-                    onMainDispatcher {
-                        Toast.makeText(app, R.string.action_import_err, Toast.LENGTH_SHORT).show()
-                    }
+    internal suspend fun processScanResult(result: Result?) {
+        try {
+            val text = result?.text ?: throw Exception("QR code not found")
+            val results = RawUpdater.parseRaw(text)
+            if (!results.isNullOrEmpty()) {
+                val currentGroupId = DataStore.selectedGroupForImport()
+                if (DataStore.selectedGroup != currentGroupId) {
+                    DataStore.selectedGroup = currentGroupId
                 }
-            } catch (e: SubscriptionFoundException) {
+
+                for (profile in results) {
+                    ProfileManager.createProfile(currentGroupId, profile)
+                    importedN.addAndGet(1)
+                }
+            } else {
+                onMainDispatcher {
+                    Toast.makeText(app, R.string.action_import_err, Toast.LENGTH_SHORT).show()
+                }
+            }
+        } catch (e: SubscriptionFoundException) {
+            onMainDispatcher {
                 startActivity(Intent(this@ScannerActivity, MainActivity::class.java).apply {
                     action = Intent.ACTION_VIEW
                     data = e.link.toUri()
                 })
-            } catch (e: Throwable) {
-                Logs.w(e)
-                onMainDispatcher {
-                    var text = getString(R.string.action_import_err)
-                    text += "\n" + e.readableMessage
-                    Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
-                }
+            }
+        } catch (e: Throwable) {
+            Logs.w(e)
+            onMainDispatcher {
+                var text = getString(R.string.action_import_err)
+                text += "\n" + e.readableMessage
+                Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
             }
         }
-        return true
     }
 
     /**
@@ -179,8 +198,10 @@ class ScannerActivity : ThemedActivity(),
     /**
      * 释放相机
      */
-    private fun releaseCamera() {
-        cameraScan.release()
+    internal fun releaseCamera() {
+        if (::cameraScan.isInitialized) {
+            cameraScan.release()
+        }
     }
 
     /**

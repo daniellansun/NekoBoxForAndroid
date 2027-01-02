@@ -34,8 +34,8 @@ object Util {
                 zLen = 0
             }
         }
-        var yLen = if (right == null) -1 else text.indexOf(right, zLen)
-        if (yLen < 0 || right.isNullOrEmpty()) {
+        var yLen = if (right.isNullOrEmpty()) -1 else text.indexOf(right, zLen)
+        if (yLen < 0) {
             yLen = text.length
         }
         return text.substring(zLen, yLen)

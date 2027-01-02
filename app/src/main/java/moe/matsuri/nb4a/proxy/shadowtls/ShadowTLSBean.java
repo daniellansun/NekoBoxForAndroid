@@ -28,7 +28,7 @@ public class ShadowTLSBean extends StandardV2RayBean {
     public void serialize(ByteBufferOutput output) {
         output.writeInt(0);
         super.serialize(output);
-        output.writeInt(version);
+        output.writeInt(version != null ? version : 3);
         output.writeString(password);
     }
 

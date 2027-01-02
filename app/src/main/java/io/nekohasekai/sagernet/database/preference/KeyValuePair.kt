@@ -59,34 +59,39 @@ class KeyValuePair() : Parcelable {
     var value: ByteArray = ByteArray(0)
 
     val boolean: Boolean?
-        get() = if (valueType == TYPE_BOOLEAN) ByteBuffer.wrap(value).get() != 0.toByte() else null
+        get() = if (valueType == TYPE_BOOLEAN && value.size >= 1) ByteBuffer.wrap(value).get() != 0.toByte() else null
     val float: Float?
-        get() = if (valueType == TYPE_FLOAT) ByteBuffer.wrap(value).float else null
+        get() = if (valueType == TYPE_FLOAT && value.size >= Float.SIZE_BYTES) ByteBuffer.wrap(value).float else null
 
     @Suppress("DEPRECATION")
     @Deprecated("Use long.", ReplaceWith("long"))
     val int: Int?
-        get() = if (valueType == TYPE_INT) ByteBuffer.wrap(value).int else null
+        get() = if (valueType == TYPE_INT && value.size >= Int.SIZE_BYTES) ByteBuffer.wrap(value).int else null
     val long: Long?
         get() = when (valueType) {
-            @Suppress("DEPRECATION") TYPE_INT,
-            -> ByteBuffer.wrap(value).int.toLong()
-            TYPE_LONG -> ByteBuffer.wrap(value).long
+            @Suppress("DEPRECATION") TYPE_INT ->
+                if (value.size >= Int.SIZE_BYTES) ByteBuffer.wrap(value).int.toLong() else null
+            TYPE_LONG ->
+                if (value.size >= Long.SIZE_BYTES) ByteBuffer.wrap(value).long else null
             else -> null
         }
     val string: String?
-        get() = if (valueType == TYPE_STRING) String(value) else null
+        get() = if (valueType == TYPE_STRING) String(value, Charsets.UTF_8) else null
     val stringSet: Set<String>?
-        get() = if (valueType == TYPE_STRING_SET) {
+        get() {
+            if (valueType != TYPE_STRING_SET) return null
             val buffer = ByteBuffer.wrap(value)
             val result = HashSet<String>()
             while (buffer.hasRemaining()) {
-                val chArr = ByteArray(buffer.int)
+                if (buffer.remaining() < Int.SIZE_BYTES) return null
+                val length = buffer.int
+                if (length < 0 || length > buffer.remaining()) return null
+                val chArr = ByteArray(length)
                 buffer.get(chArr)
-                result.add(String(chArr))
+                result.add(String(chArr, Charsets.UTF_8))
             }
-            result
-        } else null
+            return result
+        }
 
     @Ignore
     constructor(key: String) : this() {
@@ -122,7 +127,7 @@ class KeyValuePair() : Parcelable {
 
     fun put(value: String): KeyValuePair {
         valueType = TYPE_STRING
-        this.value = value.toByteArray()
+        this.value = value.toByteArray(Charsets.UTF_8)
         return this
     }
 
@@ -131,9 +136,10 @@ class KeyValuePair() : Parcelable {
         val stream = ByteArrayOutputStream()
         val intBuffer = ByteBuffer.allocate(4)
         for (v in value) {
+            val bytes = v.toByteArray(Charsets.UTF_8)
             intBuffer.rewind()
-            stream.write(intBuffer.putInt(v.length).array())
-            stream.write(v.toByteArray())
+            stream.write(intBuffer.putInt(bytes.size).array())
+            stream.write(bytes)
         }
         this.value = stream.toByteArray()
         return this

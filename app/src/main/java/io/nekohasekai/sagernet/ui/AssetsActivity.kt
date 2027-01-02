@@ -25,11 +25,16 @@ import java.io.FileWriter
 import java.util.*
 import java.util.concurrent.atomic.AtomicInteger
 
-class AssetsActivity : ThemedActivity() {
+open class AssetsActivity : ThemedActivity() {
 
     lateinit var adapter: AssetAdapter
     lateinit var layout: LayoutAssetsBinding
     lateinit var undoManager: UndoSnackbarManager<File>
+
+    internal lateinit var touchCallback: ItemTouchHelper.SimpleCallback
+    internal var lastWorkJob: kotlinx.coroutines.Job? = null
+        private set
+    internal lateinit var refreshListener: androidx.swiperefreshlayout.widget.SwipeRefreshLayout.OnRefreshListener
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,7 +44,7 @@ class AssetsActivity : ThemedActivity() {
         setContentView(binding.root)
 
         setSupportActionBar(findViewById(R.id.toolbar))
-        supportActionBar?.apply {
+        supportActionBar!!.apply {
             setTitle(R.string.route_assets)
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
@@ -49,15 +54,16 @@ class AssetsActivity : ThemedActivity() {
         adapter = AssetAdapter()
         binding.recyclerView.adapter = adapter
 
-        binding.refreshLayout.setOnRefreshListener {
+        refreshListener = androidx.swiperefreshlayout.widget.SwipeRefreshLayout.OnRefreshListener {
             adapter.reloadAssets()
             binding.refreshLayout.isRefreshing = false
         }
+        binding.refreshLayout.setOnRefreshListener(refreshListener)
         binding.refreshLayout.setColorSchemeColors(getColorAttr(R.attr.primaryOrTextPrimary))
 
         undoManager = UndoSnackbarManager(this, adapter)
 
-        ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
+        touchCallback = object : ItemTouchHelper.SimpleCallback(
             0, ItemTouchHelper.START
         ) {
 
@@ -81,7 +87,8 @@ class AssetsActivity : ThemedActivity() {
                 target: RecyclerView.ViewHolder
             ) = false
 
-        }).attachToRecyclerView(binding.recyclerView)
+        }
+        ItemTouchHelper(touchCallback).attachToRecyclerView(binding.recyclerView)
     }
 
     override fun snackbarInternal(text: CharSequence): Snackbar {
@@ -97,32 +104,44 @@ class AssetsActivity : ThemedActivity() {
 
     val importFile = registerForActivityResult(ActivityResultContracts.GetContent()) { file ->
         if (file != null) {
-            val fileName = contentResolver.query(file, null, null, null, null)?.use { cursor ->
-                cursor.moveToFirst()
-                cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME).let(cursor::getString)
-            }?.takeIf { it.isNotBlank() } ?: file.pathSegments.last()
+            val cursor = contentResolver.query(file, null, null, null, null)
+            val queriedName = if (cursor != null) {
+                try {
+                    if (cursor.moveToFirst()) {
+                        val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (col >= 0) cursor.getString(col) else null
+                    } else {
+                        null
+                    }
+                } finally {
+                    cursor.close()
+                }
+            } else {
+                null
+            }
+            val rawName = queriedName?.takeIf { it.isNotBlank() }
+                ?: file.pathSegments.lastOrNull().orEmpty()
+
+            val fileName = rawName
                 .substringAfterLast('/')
+                .substringAfterLast('\\')
                 .substringAfter(':')
 
-            if (!fileName.endsWith(".db")) {
+            if (!fileName.endsWith(".db") || fileName.contains("..")) {
                 alert(getString(R.string.route_not_asset, fileName)).show()
                 return@registerForActivityResult
             }
             val filesDir = getExternalFilesDir(null) ?: filesDir
 
-            runOnDefaultDispatcher {
-                val outFile = File(filesDir, fileName).apply {
-                    parentFile?.mkdirs()
-                }
+            lastWorkJob = runOnDefaultDispatcher {
+                filesDir.mkdirs()
+                val outFile = File(filesDir, fileName)
 
                 contentResolver.openInputStream(file)?.use(outFile.outputStream())
 
-                File(outFile.parentFile, outFile.nameWithoutExtension + ".version.txt").apply {
+                File(filesDir, outFile.nameWithoutExtension + ".version.txt").apply {
                     if (isFile) delete()
-                    createNewFile()
-                    val fw = FileWriter(this)
-                    fw.write("Custom")
-                    fw.close()
+                    writeText("Custom")
                 }
 
                 adapter.reloadAssets()
@@ -190,7 +209,7 @@ class AssetsActivity : ThemedActivity() {
 
         override fun commit(actions: List<Pair<Int, File>>) {
             val groups = actions.map { it.second }.toTypedArray()
-            runOnDefaultDispatcher {
+            lastWorkJob = runOnDefaultDispatcher {
                 groups.forEach { it.deleteRecursively() }
             }
         }
@@ -232,7 +251,7 @@ class AssetsActivity : ThemedActivity() {
                 layout.refreshLayout.isEnabled = false
                 binding.subscriptionUpdateProgress.isInvisible = false
                 binding.rulesUpdate.isInvisible = true
-                runOnDefaultDispatcher {
+                lastWorkJob = runOnDefaultDispatcher {
                     runCatching {
                         updateAsset(file, versionFile, localVersion)
                     }.onFailure {
@@ -273,11 +292,12 @@ class AssetsActivity : ThemedActivity() {
     )
 
     suspend fun updateAsset(file: File, versionFile: File, localVersion: String) {
-        if (DataStore.rulesProvider == 4){
+        if (DataStore.rulesProvider == 4) {
             return updateCustomAsset(file, versionFile)
         }
         val fileName = file.name
-        val repo = rulesProviders[DataStore.rulesProvider].repoByFileName[fileName]
+        val repo = rulesProviders.getOrNull(DataStore.rulesProvider)?.repoByFileName?.get(fileName)
+            ?: error("Unsupported asset $fileName")
 
         val client = Libcore.newHttpClient().apply {
             modernTLS()
@@ -289,6 +309,7 @@ class AssetsActivity : ThemedActivity() {
             )
         }
 
+        val cacheFile = File(file.parentFile, "$fileName.tmp")
         try {
             var response = client.newRequest().apply {
                 setURL("https://api.github.com/repos/$repo/releases/latest")
@@ -313,17 +334,10 @@ class AssetsActivity : ThemedActivity() {
                 setURL(browserDownloadUrl)
             }.execute()
 
-            val cacheFile = File(file.parentFile, fileName + ".tmp")
             cacheFile.parentFile?.mkdirs()
 
             response.writeTo(cacheFile.canonicalPath)
-
-            if (fileName.endsWith(".xz")) {
-                Libcore.unxz(cacheFile.absolutePath, file.absolutePath)
-                cacheFile.delete()
-            } else {
-                cacheFile.renameTo(file)
-            }
+            cacheFile.renameTo(file)
 
             versionFile.writeText(tagName)
 
@@ -333,6 +347,7 @@ class AssetsActivity : ThemedActivity() {
                 snackbar(R.string.route_asset_updated).show()
             }
         } finally {
+            cacheFile.delete()
             client.close()
         }
     }
@@ -356,16 +371,16 @@ class AssetsActivity : ThemedActivity() {
                 DataStore.mixedInboundPass
             )
         }
+        val cacheFile = File(file.parentFile, "$fileName.tmp")
         try {
             val response = client.newRequest().apply {
                 setURL(url)
             }.execute()
-            val cacheFile = File(file.parentFile, fileName + ".tmp")
             cacheFile.parentFile?.mkdirs()
             response.writeTo(cacheFile.canonicalPath)
             cacheFile.renameTo(file)
 
-            val currentDate = java.text.SimpleDateFormat("yyyyMMdd").format(java.util.Date())
+            val currentDate = java.text.SimpleDateFormat("yyyyMMdd", Locale.US).format(java.util.Date())
             versionFile.writeText(currentDate)
 
             adapter.reloadAssets()
@@ -373,10 +388,8 @@ class AssetsActivity : ThemedActivity() {
                 snackbar(R.string.route_asset_updated).show()
             }
         } finally {
+            cacheFile.delete()
             client.close()
-            // if (versionFile.isFile) {
-            //     versionFile.delete()
-            // }
         }
     }
 
@@ -391,10 +404,7 @@ class AssetsActivity : ThemedActivity() {
 
     override fun onResume() {
         super.onResume()
-
-        if (::adapter.isInitialized) {
-            adapter.reloadAssets()
-        }
+        adapter.reloadAssets()
     }
 
     private data class RuleAssetsProvider(

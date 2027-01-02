@@ -5,7 +5,7 @@ import kotlinx.parcelize.Parcelize
 
 @Parcelize
 data class TrafficData(
-    var id: Long = 0L,
-    var tx: Long = 0L,
-    var rx: Long = 0L,
+    val id: Long = 0L,
+    val tx: Long = 0L,
+    val rx: Long = 0L,
 ) : Parcelable

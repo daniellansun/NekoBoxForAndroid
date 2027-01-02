@@ -66,7 +66,6 @@ class HysteriaSettingsActivity : ProfileSettingsActivity<HysteriaBean>() {
 
         val authType = findPreference<SimpleMenuPreference>(Key.SERVER_AUTH_TYPE)!!
         val authPayload = findPreference<EditTextPreference>(Key.SERVER_PASSWORD)!!
-        authPayload.isVisible = authType.value != "${HysteriaBean.TYPE_NONE}"
         authType.setOnPreferenceChangeListener { _, newValue ->
             authPayload.isVisible = newValue != "${HysteriaBean.TYPE_NONE}"
             true
@@ -93,7 +92,7 @@ class HysteriaSettingsActivity : ProfileSettingsActivity<HysteriaBean>() {
                 authPayload.title = resources.getString(R.string.password)
             } else {
                 authType.isVisible = true
-                authPayload.isVisible = true
+                authPayload.isVisible = authType.value != "${HysteriaBean.TYPE_NONE}"
                 protocol.isVisible = true
                 alpn.isVisible = true
                 //

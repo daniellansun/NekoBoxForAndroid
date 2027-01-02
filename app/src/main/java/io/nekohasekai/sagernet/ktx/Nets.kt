@@ -56,11 +56,13 @@ fun AbstractBean.wrapUri(): String {
 
 fun mkPort(): Int {
     val socket = Socket()
-    socket.reuseAddress = true
-    socket.bind(InetSocketAddress(0))
-    val port = socket.localPort
-    socket.close()
-    return port
+    return try {
+        socket.reuseAddress = true
+        socket.bind(InetSocketAddress(0))
+        socket.localPort
+    } finally {
+        socket.close()
+    }
 }
 
 const val USER_AGENT = "NekoBox/Android/" + BuildConfig.VERSION_NAME + " (Prefer ClashMeta Format)"

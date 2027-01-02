@@ -29,9 +29,6 @@ abstract class AlertDialogFragment<Arg : Parcelable, Ret : Parcelable?> :
                 listener(bundle.getInt(KEY_WHICH, Activity.RESULT_CANCELED), bundle.getParcelable(KEY_RET))
             }
         }
-        inline fun <reified T : AlertDialogFragment<*, Ret>, Ret : Parcelable?> setResultListener(
-            fragment: Fragment, noinline listener: (Int, Ret?) -> Unit) =
-            setResultListener(fragment, T::class.java.name, listener)
     }
     protected abstract fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener)
 

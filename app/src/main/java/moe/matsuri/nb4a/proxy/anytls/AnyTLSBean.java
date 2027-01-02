@@ -61,7 +61,7 @@ public class AnyTLSBean extends AbstractBean {
         output.writeString(alpn);
         output.writeString(certificates);
         output.writeString(utlsFingerprint);
-        output.writeBoolean(allowInsecure);
+        output.writeBoolean(Boolean.TRUE.equals(allowInsecure));
         output.writeString(echConfig);
         output.writeString(realityPubKey);
         output.writeString(realityShortId);

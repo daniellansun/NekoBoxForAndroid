@@ -23,10 +23,13 @@ class SwitchActivity : ThemedActivity(R.layout.layout_empty),
             .commitAllowingStateLoss()
     }
 
+    internal var updateJob: kotlinx.coroutines.Job? = null
+        private set
+
     override fun returnProfile(profileId: Long) {
         val old = DataStore.selectedProxy
         DataStore.selectedProxy = profileId
-        runOnMainDispatcher {
+        updateJob = runOnMainDispatcher {
             ProfileManager.postUpdate(old, true)
             ProfileManager.postUpdate(profileId, true)
         }

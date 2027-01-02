@@ -31,8 +31,9 @@ class SSHSettingsActivity : ProfileSettingsActivity<SSHBean>() {
         serverAddress = DataStore.serverAddress
         serverPort = DataStore.serverPort
         username = DataStore.serverUsername
-        authType = DataStore.serverAuthType
-        when (authType) {
+        val type = DataStore.serverAuthType
+        authType = type
+        when (type) {
             SSHBean.AUTH_TYPE_NONE -> {
             }
             SSHBean.AUTH_TYPE_PASSWORD -> {

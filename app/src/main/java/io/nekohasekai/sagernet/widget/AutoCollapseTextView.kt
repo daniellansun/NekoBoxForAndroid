@@ -8,7 +8,7 @@ import android.view.MotionEvent
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.view.isGone
 
-class AutoCollapseTextView @JvmOverloads constructor(
+open class AutoCollapseTextView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null,
     defStyleAttr: Int = 0,
 ) :

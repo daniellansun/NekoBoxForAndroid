@@ -74,6 +74,8 @@ inline fun <T> Iterable<T>.forEachTry(action: (T) -> Unit) {
     }
 }
 
+internal fun <T> Iterable<T>.forEachTryInvoke(action: (T) -> Unit) = forEachTry(action)
+
 val Throwable.readableMessage
     get() = localizedMessage.takeIf { !it.isNullOrBlank() } ?: javaClass.simpleName
 
@@ -83,15 +85,25 @@ val Throwable.readableMessage
 
 // Looked up on first use. Resolving these Android-only methods while the file
 // initializes makes every helper in this file unloadable on a plain JVM.
-private val socketGetFileDescriptor by lazy {
-    Socket::class.java.getDeclaredMethod("getFileDescriptor\$")
-}
-val Socket.fileDescriptor get() = socketGetFileDescriptor.invoke(this) as FileDescriptor
+internal var socketFdOwner: Class<*> = Socket::class.java
+internal var socketFdMethodName: String = "getFileDescriptor\$"
+@Volatile
+private var cachedSocketGetFileDescriptor: java.lang.reflect.Method? = null
+private fun resolveSocketGetFileDescriptor(): java.lang.reflect.Method =
+    cachedSocketGetFileDescriptor ?: socketFdOwner.getDeclaredMethod(socketFdMethodName).also {
+        cachedSocketGetFileDescriptor = it
+    }
+val Socket.fileDescriptor get() = resolveSocketGetFileDescriptor().invoke(this) as FileDescriptor
 
-private val fileDescriptorGetInt by lazy {
-    FileDescriptor::class.java.getDeclaredMethod("getInt\$")
-}
-val FileDescriptor.int get() = fileDescriptorGetInt.invoke(this) as Int
+internal var fdIntOwner: Class<*> = FileDescriptor::class.java
+internal var fdIntMethodName: String = "getInt\$"
+@Volatile
+private var cachedFileDescriptorGetInt: java.lang.reflect.Method? = null
+private fun resolveFileDescriptorGetInt(): java.lang.reflect.Method =
+    cachedFileDescriptorGetInt ?: fdIntOwner.getDeclaredMethod(fdIntMethodName).also {
+        cachedFileDescriptorGetInt = it
+    }
+val FileDescriptor.int get() = resolveFileDescriptorGetInt().invoke(this) as Int
 
 suspend fun <T> HttpURLConnection.useCancellable(block: suspend HttpURLConnection.() -> T): T {
     return suspendCancellableCoroutine { cont ->
@@ -149,15 +161,27 @@ fun Preference.remove() = parent!!.removePreference(this)
  * Bug in Android 9.0 and lower: https://issuetracker.google.com/issues/123456213
  */
 
-private val parseNumericAddress by lazy {
-    InetAddress::class.java.getDeclaredMethod("parseNumericAddress", String::class.java).apply {
+internal var parseNumericAddressOwner: Class<*> = InetAddress::class.java
+@Volatile
+private var cachedParseNumericAddress: java.lang.reflect.Method? = null
+private fun resolveParseNumericAddress(): java.lang.reflect.Method =
+    cachedParseNumericAddress ?: parseNumericAddressOwner.getDeclaredMethod(
+        "parseNumericAddress", String::class.java
+    ).apply {
         isAccessible = true
+    }.also {
+        cachedParseNumericAddress = it
     }
+
+internal fun resetReflectionCaches() {
+    cachedSocketGetFileDescriptor = null
+    cachedFileDescriptorGetInt = null
+    cachedParseNumericAddress = null
 }
 
 fun String?.parseNumericAddress(): InetAddress? =
     Os.inet_pton(OsConstants.AF_INET, this) ?: Os.inet_pton(OsConstants.AF_INET6, this)?.let {
-        if (Build.VERSION.SDK_INT >= 29) it else parseNumericAddress.invoke(
+        if (Build.VERSION.SDK_INT >= 29) it else resolveParseNumericAddress().invoke(
             null, this
         ) as InetAddress
     }
@@ -260,19 +284,28 @@ fun Fragment.needRestart() {
     }.show()
 }
 
+internal var fullRestartDelayMs: Long = 500L
+
+internal suspend fun performFullRestart(ctx: Context) {
+    SagerNet.stopService()
+    delay(fullRestartDelayMs)
+    SagerConnection.restartingApp = true
+    val connection = SagerConnection(SagerConnection.CONNECTION_ID_RESTART_BG)
+    connection.connect(ctx, RestartCallback {
+        ProcessPhoenix.triggerRebirth(ctx, Intent(ctx, MainActivity::class.java))
+    })
+}
+
+internal var lastFullRestartJob: kotlinx.coroutines.Job? = null
+    private set
+
 fun triggerFullRestart(ctx: Context) {
-    runOnDefaultDispatcher {
-        SagerNet.stopService()
-        delay(500)
-        SagerConnection.restartingApp = true
-        val connection = SagerConnection(SagerConnection.CONNECTION_ID_RESTART_BG)
-        connection.connect(ctx, RestartCallback {
-            ProcessPhoenix.triggerRebirth(ctx, Intent(ctx, MainActivity::class.java))
-        })
+    lastFullRestartJob = runOnDefaultDispatcher {
+        performFullRestart(ctx)
     }
 }
 
-private class RestartCallback(val callback: () -> Unit) : SagerConnection.Callback {
+internal class RestartCallback(val callback: () -> Unit) : SagerConnection.Callback {
     override fun stateChanged(
         state: BaseService.State,
         profileName: String?,
@@ -295,7 +328,9 @@ fun Context.getColorAttr(@AttrRes resId: Int): Int {
     }.resourceId)
 }
 
-val isExpert: Boolean by lazy { BuildConfig.DEBUG || DataStore.isExpert }
+internal var isDebugBuild: () -> Boolean = { BuildConfig.DEBUG }
+internal fun resolveIsExpert(): Boolean = isDebugBuild() || DataStore.isExpert
+val isExpert: Boolean by lazy { resolveIsExpert() }
 const val isOss = BuildConfig.FLAVOR == "oss"
 const val isPlay = BuildConfig.FLAVOR == "play"
 const val isPreview = BuildConfig.FLAVOR == "preview"

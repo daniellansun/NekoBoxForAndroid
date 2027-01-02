@@ -2,7 +2,8 @@ package io.nekohasekai.sagernet.bg.proto
 
 class TrafficUpdater(
     private val box: libcore.BoxInstance,
-    val items: List<TrafficLooperData>, // contain "bypass"
+    private val items: List<TrafficLooperData>, // contain "bypass"
+    private val nowMillis: () -> Long = { System.currentTimeMillis() },
 ) {
 
     class TrafficLooperData(
@@ -21,7 +22,7 @@ class TrafficUpdater(
 
     private fun updateOne(item: TrafficLooperData): TrafficLooperData {
         // last update
-        val now = System.currentTimeMillis()
+        val now = nowMillis()
         val interval = now - item.lastUpdate
         item.lastUpdate = now
         if (interval <= 0) {

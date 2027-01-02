@@ -11,14 +11,16 @@ import android.os.Looper
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.ktx.Logs
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.channels.actor
 import kotlinx.coroutines.runBlocking
 import java.net.UnknownHostException
 
 object DefaultNetworkListener {
-    private sealed class NetworkMessage {
+    internal sealed class NetworkMessage {
         class Start(val key: Any, val listener: (Network?) -> Unit) : NetworkMessage()
         class Get : NetworkMessage() {
             val response = CompletableDeferred<Network>()
@@ -31,46 +33,63 @@ object DefaultNetworkListener {
         class Lost(val network: Network) : NetworkMessage()
     }
 
-    private val networkActor = GlobalScope.actor<NetworkMessage>(Dispatchers.Unconfined) {
-        val listeners = mutableMapOf<Any, (Network?) -> Unit>()
-        var network: Network? = null
-        val pendingRequests = arrayListOf<NetworkMessage.Get>()
-        for (message in channel) when (message) {
-            is NetworkMessage.Start -> {
-                if (listeners.isEmpty()) register()
-                listeners[message.key] = message.listener
-                if (network != null) message.listener(network)
-            }
-            is NetworkMessage.Get -> {
-                check(listeners.isNotEmpty()) { "Getting network without any listeners is not supported" }
-                if (network == null) pendingRequests += message else message.response.complete(
-                    network
-                )
-            }
-            is NetworkMessage.Stop -> if (listeners.isNotEmpty() && // was not empty
-                listeners.remove(message.key) != null && listeners.isEmpty()
-            ) {
-                network = null
-                unregister()
-            }
+    internal fun createNetworkActor(scope: CoroutineScope): SendChannel<NetworkMessage> =
+        scope.actor(Dispatchers.Unconfined) {
+            val listeners = mutableMapOf<Any, (Network?) -> Unit>()
+            var network: Network? = null
+            val pendingRequests = arrayListOf<NetworkMessage.Get>()
+            for (message in channel) when (message) {
+                is NetworkMessage.Start -> {
+                    if (listeners.isEmpty()) register()
+                    listeners[message.key] = message.listener
+                    if (network != null) message.listener(network)
+                }
+                is NetworkMessage.Get -> {
+                    if (listeners.isEmpty()) {
+                        message.response.completeExceptionally(
+                            IllegalStateException("Getting network without any listeners is not supported")
+                        )
+                    } else if (network == null) {
+                        pendingRequests += message
+                    } else {
+                        message.response.complete(network)
+                    }
+                }
+                is NetworkMessage.Stop -> if (listeners.isNotEmpty() && // was not empty
+                    listeners.remove(message.key) != null && listeners.isEmpty()
+                ) {
+                    network = null
+                    pendingRequests.forEach {
+                        it.response.completeExceptionally(
+                            UnknownHostException("Default network listener stopped")
+                        )
+                    }
+                    pendingRequests.clear()
+                    if (registered) {
+                        registered = false
+                        unregister()
+                    }
+                }
 
-            is NetworkMessage.Put -> {
-                network = message.network
-                pendingRequests.forEach { it.response.complete(message.network) }
-                pendingRequests.clear()
-                listeners.values.forEach { it(network) }
-            }
-            is NetworkMessage.Update -> if (network == message.network) listeners.values.forEach {
-                it(
-                    network
-                )
-            }
-            is NetworkMessage.Lost -> if (network == message.network) {
-                network = null
-                listeners.values.forEach { it(null) }
+                is NetworkMessage.Put -> {
+                    network = message.network
+                    pendingRequests.forEach { it.response.complete(message.network) }
+                    pendingRequests.clear()
+                    listeners.values.forEach { it(network) }
+                }
+                is NetworkMessage.Update -> if (network == message.network) listeners.values.forEach {
+                    it(
+                        network
+                    )
+                }
+                is NetworkMessage.Lost -> if (network == message.network) {
+                    network = null
+                    listeners.values.forEach { it(null) }
+                }
             }
         }
-    }
+
+    private val networkActor = createNetworkActor(GlobalScope)
 
     suspend fun start(key: Any, listener: (Network?) -> Unit) =
         networkActor.send(NetworkMessage.Start(key, listener))
@@ -86,7 +105,7 @@ object DefaultNetworkListener {
     suspend fun stop(key: Any) = networkActor.send(NetworkMessage.Stop(key))
 
     // NB: this runs in ConnectivityThread, and this behavior cannot be changed until API 26
-    private object Callback : ConnectivityManager.NetworkCallback() {
+    internal object Callback : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) =
             runBlocking { networkActor.send(NetworkMessage.Put(network)) }
 
@@ -100,15 +119,23 @@ object DefaultNetworkListener {
             runBlocking { networkActor.send(NetworkMessage.Lost(network)) }
     }
 
-    private var fallback = false
-    private val request = NetworkRequest.Builder().apply {
-        addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-        if (Build.VERSION.SDK_INT == 23) {  // workarounds for OEM bugs
-            removeCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            removeCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
-        }
-    }.build()
+    @Volatile
+    internal var fallback = false
+    @Volatile
+    private var registered = false
+    internal var sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT }
+
+    internal fun buildNetworkRequest(sdkInt: Int = sdkIntProvider()): NetworkRequest =
+        NetworkRequest.Builder().apply {
+            addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            if (sdkInt == 23) {  // workarounds for OEM bugs
+                removeCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                removeCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            }
+        }.build()
+
+    private val request = buildNetworkRequest()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
@@ -121,22 +148,25 @@ object DefaultNetworkListener {
      *
      * Source: https://android.googlesource.com/platform/frameworks/base/+/2df4c7d/services/core/java/com/android/server/ConnectivityService.java#887
      */
-    private fun register() {
+    @JvmName("register")
+    internal fun register() {
         try {
             fallback = false
-            when (Build.VERSION.SDK_INT) {
-                in 31..Int.MAX_VALUE -> @TargetApi(31) {
+            registered = false
+            val sdkInt = sdkIntProvider()
+            when {
+                sdkInt >= 31 -> @TargetApi(31) {
                     SagerNet.connectivity.registerBestMatchingNetworkCallback(
                         request, Callback, mainHandler
                     )
                 }
-                in 28 until 31 -> @TargetApi(28) {  // we want REQUEST here instead of LISTEN
+                sdkInt >= 28 -> @TargetApi(28) {  // we want REQUEST here instead of LISTEN
                     SagerNet.connectivity.requestNetwork(request, Callback, mainHandler)
                 }
-                in 26 until 28 -> @TargetApi(26) {
+                sdkInt >= 26 -> @TargetApi(26) {
                     SagerNet.connectivity.registerDefaultNetworkCallback(Callback, mainHandler)
                 }
-                in 24 until 26 -> @TargetApi(24) {
+                sdkInt >= 24 -> @TargetApi(24) {
                     SagerNet.connectivity.registerDefaultNetworkCallback(Callback)
                 }
                 else -> {
@@ -144,11 +174,21 @@ object DefaultNetworkListener {
                     // known bug on API 23: https://stackoverflow.com/a/33509180/2245107
                 }
             }
+            registered = true
         } catch (e: Exception) {
             Logs.w(e)
             fallback = true
+            registered = false
         }
     }
 
-    private fun unregister() = SagerNet.connectivity.unregisterNetworkCallback(Callback)
+    internal var connectivityProvider: () -> ConnectivityManager = { SagerNet.connectivity }
+
+    internal fun unregister() {
+        try {
+            connectivityProvider().unregisterNetworkCallback(Callback)
+        } catch (e: Exception) {
+            Logs.w(e)
+        }
+    }
 }

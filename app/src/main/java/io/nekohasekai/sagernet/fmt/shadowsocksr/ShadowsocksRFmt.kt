@@ -20,7 +20,7 @@ fun parseShadowsocksR(url: String): ShadowsocksRBean {
         password = params[5].substringBefore("/").decodeBase64UrlSafe()
     }
 
-    val httpUrl = ("https://localhost" + params[5].substringAfter("/")).toHttpUrl()
+    val httpUrl = ("https://localhost/" + params[5].substringAfter("/", "")).toHttpUrl()
 
     runCatching {
         bean.obfsParam = httpUrl.queryParameter("obfsparam")!!.decodeBase64UrlSafe()

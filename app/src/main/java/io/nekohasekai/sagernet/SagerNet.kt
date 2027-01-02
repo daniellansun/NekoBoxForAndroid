@@ -49,7 +49,7 @@ open class SagerNet : Application(),
     val externalAssets: File by lazy { getExternalFilesDir(null) ?: filesDir }
     // API 28+ asks the platform. A null name (seen when the process record is not
     // ready yet) is the default process, matching the reflection fallback below 28.
-    val process: String = JavaUtil.getProcessName() ?: BuildConfig.APPLICATION_ID
+    val process: String = processNameProvider() ?: BuildConfig.APPLICATION_ID
     private val isMainProcess = process == BuildConfig.APPLICATION_ID
     val isBgProcess = process.endsWith(":bg")
 
@@ -93,7 +93,7 @@ open class SagerNet : Application(),
             }
         }
 
-        if (BuildConfig.DEBUG) {
+        if (isDebugBuild) {
             System.setProperty(DEBUG_PROPERTY_NAME, DEBUG_PROPERTY_VALUE_ON)
             StrictMode.setVmPolicy(
                 StrictMode.VmPolicy.Builder()
@@ -126,6 +126,12 @@ open class SagerNet : Application(),
     @SuppressLint("InlinedApi")
     companion object {
 
+        @Volatile
+        internal var isDebugBuild: Boolean = BuildConfig.DEBUG
+
+        @Volatile
+        internal var processNameProvider: () -> String? = { JavaUtil.getProcessName() }
+
         lateinit var application: SagerNet
 
         val isTv by lazy {
@@ -144,13 +150,13 @@ open class SagerNet : Application(),
                 )
             }
         }
-        val activity by lazy { application.getSystemService<ActivityManager>()!! }
-        val clipboard by lazy { application.getSystemService<ClipboardManager>()!! }
-        val connectivity by lazy { application.getSystemService<ConnectivityManager>()!! }
-        val notification by lazy { application.getSystemService<NotificationManager>()!! }
-        val user by lazy { application.getSystemService<UserManager>()!! }
-        val uiMode by lazy { application.getSystemService<UiModeManager>()!! }
-        val power by lazy { application.getSystemService<PowerManager>()!! }
+        val activity: ActivityManager get() = application.getSystemService()!!
+        val clipboard: ClipboardManager get() = application.getSystemService()!!
+        val connectivity: ConnectivityManager get() = application.getSystemService()!!
+        val notification: NotificationManager get() = application.getSystemService()!!
+        val user: UserManager get() = application.getSystemService()!!
+        val uiMode: UiModeManager get() = application.getSystemService()!!
+        val power: PowerManager get() = application.getSystemService()!!
 
         fun getClipboardText(): String {
             return clipboard.primaryClip?.takeIf { it.itemCount > 0 }
@@ -205,18 +211,34 @@ open class SagerNet : Application(),
 
         var underlyingNetwork: Network? = null
 
-        var appVersionNameForDisplay = {
-            var n = BuildConfig.VERSION_NAME
-            if (isPreview) {
-                n += " " + BuildConfig.PRE_VERSION_NAME
-            } else if (!isOss) {
-                n += " ${BuildConfig.FLAVOR}"
+        internal fun formatAppVersionName(
+            versionName: String,
+            preVersionName: String,
+            flavor: String,
+            preview: Boolean,
+            oss: Boolean,
+            debug: Boolean,
+        ): String {
+            var n = versionName
+            if (preview) {
+                n += " $preVersionName"
+            } else if (!oss) {
+                n += " $flavor"
             }
-            if (BuildConfig.DEBUG) {
+            if (debug) {
                 n += " DEBUG"
             }
-            n
-        }()
+            return n
+        }
+
+        val appVersionNameForDisplay = formatAppVersionName(
+            BuildConfig.VERSION_NAME,
+            BuildConfig.PRE_VERSION_NAME,
+            BuildConfig.FLAVOR,
+            isPreview,
+            isOss,
+            BuildConfig.DEBUG,
+        )
     }
 
 }

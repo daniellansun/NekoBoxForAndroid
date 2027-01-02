@@ -86,14 +86,13 @@ object XhttpExtraConverter {
                                 convertField(tlsSettings, tls, "serverName", "server_name")
                                 convertField(tlsSettings, tls, "alpn", "alpn")
                                 convertField(tlsSettings, tls, "allowInsecure", "insecure")
-                                tlsSettings.optString("fingerprint")?.let { fp ->
-                                    if (fp.isNotBlank()) {
-                                        val utls = JSONObject().apply {
-                                            put("enabled", true)
-                                            put("fingerprint", fp)
-                                        }
-                                        tls.put("utls", utls)
+                                val fp = tlsSettings.optString("fingerprint")
+                                if (fp.isNotBlank()) {
+                                    val utls = JSONObject().apply {
+                                        put("enabled", true)
+                                        put("fingerprint", fp)
                                     }
+                                    tls.put("utls", utls)
                                 }
                             }
                         }
@@ -106,14 +105,13 @@ object XhttpExtraConverter {
                                     convertField(realitySettings, this, "shortId", "short_id")
                                 }
                                 tls.put("reality", reality)
-                                realitySettings.optString("fingerprint")?.let { fp ->
-                                    if (fp.isNotBlank()) {
-                                        val utls = JSONObject().apply {
-                                            put("enabled", true)
-                                            put("fingerprint", fp)
-                                        }
-                                        tls.put("utls", utls)
+                                val fp = realitySettings.optString("fingerprint")
+                                if (fp.isNotBlank()) {
+                                    val utls = JSONObject().apply {
+                                        put("enabled", true)
+                                        put("fingerprint", fp)
                                     }
+                                    tls.put("utls", utls)
                                 }
                             }
                         }
@@ -192,7 +190,7 @@ object XhttpExtraConverter {
                 }
                 xrayDown.put("xhttpSettings", xhttpSettings)
 
-                if (xrayDown.length() > 0) xray.put("downloadSettings", xrayDown)
+                xray.put("downloadSettings", xrayDown)
             }
 
             xray.toString(2).replace("\\/", "/")

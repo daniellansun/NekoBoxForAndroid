@@ -51,7 +51,7 @@ class AppListActivity : ThemedActivity() {
             }
     }
 
-    private class ProxiedApp(
+    internal class ProxiedApp(
         private val pm: PackageManager, private val appInfo: ApplicationInfo,
         val packageName: String,
     ) {
@@ -61,7 +61,7 @@ class AppListActivity : ThemedActivity() {
         val sys get() = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
     }
 
-    private inner class AppViewHolder(val binding: LayoutAppsItemBinding) : RecyclerView.ViewHolder(
+    internal inner class AppViewHolder(internal val binding: LayoutAppsItemBinding) : RecyclerView.ViewHolder(
         binding.root
     ),
         View.OnClickListener {
@@ -94,13 +94,17 @@ class AppListActivity : ThemedActivity() {
         }
     }
 
-    private inner class AppsAdapter : RecyclerView.Adapter<AppViewHolder>(),
+    internal inner class AppsAdapter : RecyclerView.Adapter<AppViewHolder>(),
         Filterable,
         FastScrollRecyclerView.SectionedAdapter {
-        var filteredApps = apps
+        internal var filteredApps = apps
 
         suspend fun reload() {
             PackageCache.reload()
+            reloadFromCache()
+        }
+
+        internal suspend fun reloadFromCache() {
             apps = cachedApps.mapNotNull { (packageName, packageInfo) ->
                 coroutineContext[Job]!!.ensureActive()
                 packageInfo.applicationInfo?.let { ProxiedApp(packageManager, it, packageName) }
@@ -125,18 +129,19 @@ class AppListActivity : ThemedActivity() {
         override fun getItemCount(): Int = filteredApps.size
 
         private val filterImpl = object : Filter() {
-            override fun performFiltering(constraint: CharSequence) = FilterResults().apply {
-                var filteredApps = if (constraint.isEmpty()) apps else apps.filter {
-                    it.name.contains(constraint, true) || it.packageName.contains(
-                        constraint, true
-                    ) || it.uid.toString().contains(constraint)
+            override fun performFiltering(constraint: CharSequence?) = FilterResults().apply {
+                val query = constraint?.toString().orEmpty()
+                var filteredApps = if (query.isEmpty()) apps else apps.filter {
+                    it.name.contains(query, true) || it.packageName.contains(
+                        query, true
+                    ) || it.uid.toString().contains(query)
                 }
                 if (!sysApps) filteredApps = filteredApps.filter { !it.sys }
                 count = filteredApps.size
                 values = filteredApps
             }
 
-            override fun publishResults(constraint: CharSequence, results: FilterResults) {
+            override fun publishResults(constraint: CharSequence?, results: FilterResults) {
                 @Suppress("UNCHECKED_CAST")
                 filteredApps = results.values as List<ProxiedApp>
                 notifyDataSetChanged()
@@ -153,11 +158,14 @@ class AppListActivity : ThemedActivity() {
 
     private val loading by lazy { findViewById<View>(R.id.loading) }
 
-    private lateinit var binding: LayoutAppListBinding
+    internal lateinit var binding: LayoutAppListBinding
     private val proxiedUids = SparseBooleanArray()
-    private var loader: Job? = null
+    internal var loader: Job? = null
+        private set
+    internal var lastActionJob: Job? = null
+        private set
     private var apps = emptyList<ProxiedApp>()
-    private val appsAdapter = AppsAdapter()
+    internal val appsAdapter = AppsAdapter()
 
     private fun initProxiedUids(str: String = DataStore.routePackages) {
         proxiedUids.clear()
@@ -172,13 +180,13 @@ class AppListActivity : ThemedActivity() {
     private fun isProxiedApp(app: ProxiedApp) = proxiedUids[app.uid]
 
     @UiThread
-    private fun loadApps() {
+    internal fun loadApps() {
         loader?.cancel()
         loader = lifecycleScope.launchWhenCreated {
             loading.crossFadeFrom(binding.list)
             val adapter = binding.list.adapter as AppsAdapter
             withContext(Dispatchers.IO) { adapter.reload() }
-            adapter.filter.filter(binding.search.text?.toString() ?: "")
+            adapter.filter.filter(binding.search.text.toString())
             if (apps.isEmpty()) {
                 binding.list.visibility = View.GONE
                 binding.appPlaceholder.root.crossFadeFrom(loading)
@@ -203,7 +211,7 @@ class AppListActivity : ThemedActivity() {
         }
 
         setSupportActionBar(binding.toolbar)
-        supportActionBar?.apply {
+        supportActionBar!!.apply {
             setTitle(R.string.select_apps)
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
@@ -223,7 +231,7 @@ class AppListActivity : ThemedActivity() {
         binding.showSystemApps.isChecked = sysApps
         binding.showSystemApps.setOnCheckedChangeListener { _, isChecked ->
             sysApps = isChecked
-            appsAdapter.filter.filter(binding.search.text?.toString() ?: "")
+            appsAdapter.filter.filter(binding.search.text.toString())
         }
 
         loadApps()
@@ -239,9 +247,10 @@ class AppListActivity : ThemedActivity() {
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.action_invert_selections -> {
-                runOnDefaultDispatcher {
+                lastActionJob = runOnDefaultDispatcher {
+                    val proxiedUidsOld = proxiedUids.clone()
                     for (app in apps) {
-                        if (proxiedUids.contains(app.uid)) {
+                        if (proxiedUidsOld.contains(app.uid)) {
                             proxiedUids.delete(app.uid)
                         } else {
                             proxiedUids[app.uid] = true
@@ -251,7 +260,7 @@ class AppListActivity : ThemedActivity() {
                         .joinToString("\n") { it.packageName }
                     apps = apps.sortedWith(compareBy({ !isProxiedApp(it) }, { it.name.toString() }))
                     onMainDispatcher {
-                        appsAdapter.filter.filter(binding.search.text?.toString() ?: "")
+                        appsAdapter.filter.filter(binding.search.text.toString())
                     }
                 }
 
@@ -259,14 +268,15 @@ class AppListActivity : ThemedActivity() {
             }
 
             R.id.action_clear_selections -> {
-                runOnDefaultDispatcher {
+                lastActionJob = runOnDefaultDispatcher {
                     proxiedUids.clear()
                     DataStore.routePackages = ""
-                    apps = apps.sortedWith(compareBy({ !isProxiedApp(it) }, { it.name.toString() }))
+                    apps = apps.sortedBy { it.name.toString() }
                     onMainDispatcher {
-                        appsAdapter.filter.filter(binding.search.text?.toString() ?: "")
+                        appsAdapter.filter.filter(binding.search.text.toString())
                     }
                 }
+                return true
             }
 
             R.id.action_export_clipboard -> {
@@ -280,23 +290,20 @@ class AppListActivity : ThemedActivity() {
             }
 
             R.id.action_import_clipboard -> {
-                val proxiedAppString =
-                    SagerNet.clipboard.primaryClip?.getItemAt(0)?.text?.toString()
-                if (!proxiedAppString.isNullOrEmpty()) {
+                val proxiedAppString = SagerNet.getClipboardText()
+                if (proxiedAppString.isNotEmpty()) {
                     val i = proxiedAppString.indexOf('\n')
-                    try {
-                        val apps = if (i < 0) "" else proxiedAppString.substring(i + 1)
-                        DataStore.routePackages = apps
-                        Snackbar.make(
-                            binding.list, R.string.action_import_msg, Snackbar.LENGTH_LONG
-                        ).show()
-                        initProxiedUids(apps)
-                        appsAdapter.notifyItemRangeChanged(0, appsAdapter.itemCount, SWITCH)
-                        return true
-                    } catch (_: IllegalArgumentException) {
-                    }
+                    val apps = if (i < 0) "" else proxiedAppString.substring(i + 1)
+                    DataStore.routePackages = apps
+                    Snackbar.make(
+                        binding.list, R.string.action_import_msg, Snackbar.LENGTH_LONG
+                    ).show()
+                    initProxiedUids(apps)
+                    appsAdapter.notifyItemRangeChanged(0, appsAdapter.itemCount, SWITCH)
+                    return true
                 }
                 Snackbar.make(binding.list, R.string.action_import_err, Snackbar.LENGTH_LONG).show()
+                return true
             }
         }
         return super.onOptionsItemSelected(item)
@@ -315,7 +322,7 @@ class AppListActivity : ThemedActivity() {
     } else super.onKeyUp(keyCode, event)
 
     override fun onDestroy() {
-        loader?.cancel()
+        loader!!.cancel()
         super.onDestroy()
     }
 }

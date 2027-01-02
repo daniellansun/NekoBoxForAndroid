@@ -4,6 +4,7 @@ import io.nekohasekai.sagernet.ktx.decodeBase64UrlSafe
 import io.nekohasekai.sagernet.ktx.toLink
 import io.nekohasekai.sagernet.ktx.unUrlSafe
 import io.nekohasekai.sagernet.ktx.urlSafe
+import io.nekohasekai.sagernet.ktx.wrapIPV6Host
 import moe.matsuri.nb4a.SingBoxOptions
 import moe.matsuri.nb4a.utils.NGUtil
 import moe.matsuri.nb4a.utils.Util
@@ -26,11 +27,13 @@ fun parseSOCKS(link: String): SOCKSBean {
         username = url.username
         password = url.password
         // v2rayN fmt
-        if (password.isNullOrBlank() && !username.isNullOrBlank()) {
+        if (password.isBlank() && username.isNotBlank()) {
             try {
                 val n = username.decodeBase64UrlSafe()
-                username = n.substringBefore(":")
-                password = n.substringAfter(":")
+                if (n.contains(":")) {
+                    username = n.substringBefore(":")
+                    password = n.substringAfter(":")
+                }
             } catch (_: Exception) {
             }
         }
@@ -53,7 +56,7 @@ fun SOCKSBean.toV2rayN(): String {
     if (username.isNotBlank()) {
         link += username.urlSafe() + ":" + password.urlSafe() + "@"
     }
-    link += "$serverAddress:$serverPort"
+    link += "${serverAddress.wrapIPV6Host()}:$serverPort"
     link = "socks://" + NGUtil.encode(link)
     if (name.isNotBlank()) {
         link += "#" + name.urlSafe()

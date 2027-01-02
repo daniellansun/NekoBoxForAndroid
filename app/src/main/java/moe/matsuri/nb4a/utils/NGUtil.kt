@@ -56,7 +56,7 @@ object NGUtil {
     fun getClipboard(context: Context): String {
         return try {
             val cmb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cmb.primaryClip?.getItemAt(0)?.text.toString()
+            cmb.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
         } catch (e: Exception) {
             e.printStackTrace()
             ""
@@ -90,14 +90,14 @@ object NGUtil {
 
     fun tryDecodeBase64(text: String): String? {
         try {
-            return Base64.decode(text, Base64.NO_WRAP).toString(charset("UTF-8"))
+            return Base64.decode(text, Base64.NO_WRAP).toString(Charsets.UTF_8)
         } catch (e: Exception) {
-            Logs.i( "Parse base64 standard failed $e")
+            Logs.i("Parse base64 standard failed $e")
         }
         try {
-            return Base64.decode(text, Base64.NO_WRAP.or(Base64.URL_SAFE)).toString(charset("UTF-8"))
+            return Base64.decode(text, Base64.NO_WRAP.or(Base64.URL_SAFE)).toString(Charsets.UTF_8)
         } catch (e: Exception) {
-            Logs.i( "Parse base64 url safe failed $e")
+            Logs.i("Parse base64 url safe failed $e")
         }
         return null
     }
@@ -106,12 +106,7 @@ object NGUtil {
      * base64 encode
      */
     fun encode(text: String): String {
-        return try {
-            Base64.encodeToString(text.toByteArray(charset("UTF-8")), Base64.NO_WRAP)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            ""
-        }
+        return Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
     }
 
     /**
@@ -175,7 +170,8 @@ object NGUtil {
         return regV6.matches(addr)
     }
 
-    private fun isCoreDNSAddress(s: String): Boolean {
+    @JvmName("isCoreDNSAddress")
+    internal fun isCoreDNSAddress(s: String): Boolean {
         return s.startsWith("https") || s.startsWith("tcp") || s.startsWith("quic")
     }
 
@@ -188,12 +184,7 @@ object NGUtil {
      * uuid
      */
     fun getUuid(): String {
-        return try {
-            UUID.randomUUID().toString().replace("-", "")
-        } catch (e: Exception) {
-            e.printStackTrace()
-            ""
-        }
+        return UUID.randomUUID().toString().replace("-", "")
     }
 
     fun urlDecode(url: String): String {
@@ -205,12 +196,7 @@ object NGUtil {
     }
 
     fun urlEncode(url: String): String {
-        return try {
-            URLEncoder.encode(url, "UTF-8")
-        } catch (e: Exception) {
-            e.printStackTrace()
-            url
-        }
+        return URLEncoder.encode(url, "UTF-8")
     }
 
     /**
@@ -228,10 +214,12 @@ object NGUtil {
      * readTextFromAssets
      */
     fun readTextFromAssets(context: Context, fileName: String): String {
-        val content = context.assets.open(fileName).bufferedReader().use {
-            it.readText()
+        val reader = java.io.BufferedReader(java.io.InputStreamReader(context.assets.open(fileName)))
+        return try {
+            reader.readText()
+        } finally {
+            reader.close()
         }
-        return content
     }
 
 }

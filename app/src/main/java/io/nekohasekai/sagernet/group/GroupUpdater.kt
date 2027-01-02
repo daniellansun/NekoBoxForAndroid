@@ -6,16 +6,19 @@ import io.nekohasekai.sagernet.database.GroupManager
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SubscriptionBean
 import io.nekohasekai.sagernet.fmt.AbstractBean
-import io.nekohasekai.sagernet.fmt.http.HttpBean
 import io.nekohasekai.sagernet.fmt.hysteria.HysteriaBean
+import io.nekohasekai.sagernet.fmt.juicity.JuicityBean
 import io.nekohasekai.sagernet.fmt.naive.NaiveBean
 import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
 import io.nekohasekai.sagernet.fmt.trojan_go.TrojanGoBean
+import io.nekohasekai.sagernet.fmt.tuic.TuicBean
 import io.nekohasekai.sagernet.fmt.configSource
 import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.fmt.v2ray.isTLS
 import io.nekohasekai.sagernet.ktx.*
 import kotlinx.coroutines.*
+import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
+import moe.matsuri.nb4a.proxy.shadowtls.ShadowTLSBean
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.*
@@ -63,14 +66,15 @@ abstract class GroupUpdater {
 
                     lookupJobs.add(GlobalScope.launch(lookupPool) {
                         try {
+                            val underlyingNetwork = SagerNet.underlyingNetwork
                             val results = if (
                                 configSource.enableFakeDns &&
                                 configSource.serviceStarted &&
                                 configSource.serviceMode == Key.MODE_VPN &&
-                                SagerNet.underlyingNetwork != null
+                                underlyingNetwork != null
                             ) {
                                 // FakeDNS
-                                SagerNet.underlyingNetwork!!
+                                underlyingNetwork
                                     .getAllByName(profile.serverAddress)
                                     .filterNotNull()
                             } else {
@@ -96,29 +100,37 @@ abstract class GroupUpdater {
         }
     }
 
+    private fun preserveSni(currentSni: String?, serverAddress: String): String {
+        return if (currentSni.isNullOrBlank()) serverAddress else currentSni
+    }
+
     protected fun rewriteAddress(
         bean: AbstractBean, addresses: List<InetAddress>, ipv6First: Boolean
     ) {
-        val address = addresses.sortedBy { (it is Inet4Address) xor ipv6First }[0].hostAddress
+        val address = addresses.sortedBy { (it is Inet4Address) == ipv6First }[0].hostAddress
 
         with(bean) {
             when (this) {
-                is HttpBean -> {
-                    if (isTLS() && sni.isBlank()) sni = bean.serverAddress
+                is TrojanBean, is ShadowTLSBean -> {
+                    sni = preserveSni(sni, serverAddress)
                 }
                 is StandardV2RayBean -> {
-                    when (security) {
-                        "tls" -> if (sni.isBlank()) sni = bean.serverAddress
-                    }
-                }
-                is TrojanBean -> {
-                    if (sni.isBlank()) sni = bean.serverAddress
+                    if (isTLS()) sni = preserveSni(sni, serverAddress)
                 }
                 is TrojanGoBean -> {
-                    if (sni.isBlank()) sni = bean.serverAddress
+                    sni = preserveSni(sni, serverAddress)
                 }
                 is HysteriaBean -> {
-                    if (sni.isBlank()) sni = bean.serverAddress
+                    sni = preserveSni(sni, serverAddress)
+                }
+                is AnyTLSBean -> {
+                    sni = preserveSni(sni, serverAddress)
+                }
+                is TuicBean -> {
+                    sni = preserveSni(sni, serverAddress)
+                }
+                is JuicityBean -> {
+                    sni = preserveSni(sni, serverAddress)
                 }
             }
 

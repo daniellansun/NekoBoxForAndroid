@@ -1,7 +1,9 @@
 @file:Suppress("UnstableApiUsage")
 
+import java.math.BigDecimal
 import org.gradle.api.tasks.testing.Test
 import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
+import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
 import org.gradle.testing.jacoco.tasks.JacocoReport
 
 plugins {
@@ -13,7 +15,7 @@ plugins {
 }
 
 jacoco {
-    toolVersion = "0.8.12"
+    toolVersion = "0.8.14"
 }
 
 setupApp()
@@ -301,31 +303,21 @@ val syncFirstPartyClasses = tasks.register("syncFirstPartyClasses") {
         dest.mkdirs()
 
         val buildRoot = layout.buildDirectory.get().asFile
-        val discovered = mutableListOf<File>()
-        // Kotlin output is tmp/kotlin-classes/<variant> (the directory is not named
-        // "classes"). Java output is a directory literally named "classes".
-        listOf(File(buildRoot, "tmp"), File(buildRoot, "intermediates")).forEach baseLoop@{ base ->
-            if (!base.isDirectory) return@baseLoop
-            base.walkTopDown().maxDepth(8).forEach candidateLoop@{ candidate ->
-                if (!candidate.isDirectory) return@candidateLoop
-                val path = candidate.invariantSeparatorsPath
-                if (path.contains("UnitTest") || path.contains("AndroidTest") || path.contains("androidTest")) return@candidateLoop
-                if (path.contains("/jacoco/") || path.contains("transforms") || path.contains("libcore-stub")) return@candidateLoop
-                val owned = File(candidate, "io/nekohasekai/sagernet").isDirectory ||
-                    File(candidate, "moe/matsuri/nb4a").isDirectory ||
-                    File(candidate, "com/github/shadowsocks").isDirectory
-                if (owned) discovered += candidate
-            }
+        // Restrict strictly to ossDebug Kotlin and Java compile outputs so other
+        // variants (e.g. ossRelease) or resource directories cannot leak in.
+        val expectedRoots = listOf(
+            File(buildRoot, "tmp/kotlin-classes/ossDebug"),
+            File(buildRoot, "intermediates/javac/ossDebug/compileOssDebugJavaWithJavac/classes"),
+        )
+        val missingRoots = expectedRoots.filterNot { it.isDirectory }
+        if (missingRoots.isNotEmpty()) {
+            throw GradleException(
+                "Missing expected ossDebug class output root(s): " +
+                    missingRoots.joinToString { it.absolutePath } +
+                    ". Run compileOssDebugKotlin and compileOssDebugJavaWithJavac first."
+            )
         }
-        val ordered = discovered.distinctBy { it.canonicalPath }.sortedBy { file ->
-            val path = file.invariantSeparatorsPath
-            when {
-                path.contains("tmp/kotlin-classes/ossDebug") -> 0
-                path.contains("compileOssDebugJavaWithJavac/classes") -> 1
-                path.contains("compileOssDebugKotlin/classes") -> 2
-                else -> 5
-            }
-        }
+        val ordered = expectedRoots
         val seen = mutableSetOf<String>()
         var copied = 0
         ordered.forEach rootLoop@{ classesRoot ->
@@ -388,6 +380,8 @@ afterEvaluate {
     }
 }
 
+val firstPartyExecFile = layout.buildDirectory.file("jacoco/testOssDebugUnitTest.exec")
+
 tasks.register<JacocoReport>("jacocoFirstPartyReport") {
     group = "verification"
     description = "ossDebug JVM unit-test coverage for first-party app classes only."
@@ -402,15 +396,49 @@ tasks.register<JacocoReport>("jacocoFirstPartyReport") {
         csv.outputLocation.set(layout.buildDirectory.file("reports/jacoco/firstParty/jacocoFirstParty.csv"))
     }
 
-    val execFile = layout.buildDirectory.file("jacoco/testOssDebugUnitTest.exec")
-    executionData.setFrom(execFile)
+    executionData.setFrom(firstPartyExecFile)
     sourceDirectories.setFrom(files("src/main/java"))
     classDirectories.setFrom(firstPartyClassesDir)
 
     doFirst {
-        if (!execFile.get().asFile.exists()) {
+        if (!firstPartyExecFile.get().asFile.exists()) {
             throw GradleException(
-                "Missing JaCoCo execution data at ${execFile.get().asFile}. Run testOssDebugUnitTest first."
+                "Missing JaCoCo execution data at ${firstPartyExecFile.get().asFile}. Run testOssDebugUnitTest first."
+            )
+        }
+    }
+}
+
+tasks.register<JacocoCoverageVerification>("jacocoFirstPartyVerify") {
+    group = "verification"
+    description = "Verify 100% ossDebug JVM unit-test instruction, line, branch, method, and class coverage for first-party app classes."
+    dependsOn(syncFirstPartyClasses)
+
+    executionData.setFrom(firstPartyExecFile)
+    sourceDirectories.setFrom(files("src/main/java"))
+    classDirectories.setFrom(firstPartyClassesDir)
+
+    violationRules {
+        rule {
+            for (counterName in listOf("INSTRUCTION", "LINE", "BRANCH", "METHOD", "CLASS")) {
+                limit {
+                    counter = counterName
+                    value = "COVEREDRATIO"
+                    minimum = BigDecimal("1.0000")
+                }
+                limit {
+                    counter = counterName
+                    value = "MISSEDCOUNT"
+                    maximum = BigDecimal.ZERO
+                }
+            }
+        }
+    }
+
+    doFirst {
+        if (!firstPartyExecFile.get().asFile.exists()) {
+            throw GradleException(
+                "Missing JaCoCo execution data at ${firstPartyExecFile.get().asFile}. Run testOssDebugUnitTest first."
             )
         }
     }

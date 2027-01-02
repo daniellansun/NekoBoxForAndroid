@@ -133,11 +133,7 @@ object LocalResolverImpl : LocalDNSTransport {
                     } catch (e: UnknownHostException) {
                         null
                     } ?: InetAddress.getAllByName(domain)
-                    if (answer != null) {
-                        ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n"))
-                    } else {
-                        ctx.errnoCode(114514)
-                    }
+                    ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n"))
                 } catch (e: UnknownHostException) {
                     ctx.errorCode(RCODE_NXDOMAIN)
                 } catch (e: Exception) {

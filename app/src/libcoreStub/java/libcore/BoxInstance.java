@@ -6,9 +6,17 @@ public final class BoxInstance {
 
     public void close() throws Exception {}
 
-    public void sleep() {}
+    public static volatile int sleepCalls;
+    public static volatile int wakeCalls;
+    public static volatile String lastSelectedOutbound;
 
-    public void wake() {}
+    public void sleep() {
+        sleepCalls++;
+    }
+
+    public void wake() {
+        wakeCalls++;
+    }
 
     public void setAsMain() {}
 
@@ -19,12 +27,22 @@ public final class BoxInstance {
      * in {@code libcore.aar} does not use this field.
      */
     public static volatile long stats;
+    public static volatile Long uplinkStats;
+    public static volatile Long downlinkStats;
 
     public long queryStats(String tag, String direct) {
+        if ("uplink".equals(direct)) {
+            Long up = uplinkStats;
+            if (up != null) return up;
+        } else if ("downlink".equals(direct)) {
+            Long down = downlinkStats;
+            if (down != null) return down;
+        }
         return stats;
     }
 
     public boolean selectOutbound(String tag) {
-        return false;
+        lastSelectedOutbound = tag;
+        return true;
     }
 }

@@ -124,18 +124,23 @@ class RouteSettingsActivity(
         }
     }
 
+    internal var pendingJob: kotlinx.coroutines.Job? = null
+        private set
+
     val selectProfileForAdd = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { (resultCode, data) ->
-        if (resultCode == Activity.RESULT_OK) runOnDefaultDispatcher {
-            val profile = ProfileManager.getProfile(
-                data!!.getLongExtra(
-                    ProfileSelectActivity.EXTRA_PROFILE_ID, 0
-                )
-            ) ?: return@runOnDefaultDispatcher
-            DataStore.routeOutboundRule = profile.id
-            onMainDispatcher {
-                outbound.value = OutboundPreference.VALUE_SELECT_PROFILE
+        if (resultCode == Activity.RESULT_OK) {
+            val profileId = data?.getLongExtra(
+                ProfileSelectActivity.EXTRA_PROFILE_ID, 0
+            ) ?: return@registerForActivityResult
+            pendingJob = runOnDefaultDispatcher {
+                val profile = ProfileManager.getProfile(profileId)
+                    ?: return@runOnDefaultDispatcher
+                DataStore.routeOutboundRule = profile.id
+                onMainDispatcher {
+                    outbound.value = OutboundPreference.VALUE_SELECT_PROFILE
+                }
             }
         }
     }
@@ -188,8 +193,9 @@ class RouteSettingsActivity(
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
             setTitle(R.string.unsaved_changes_prompt)
             setPositiveButton(R.string.yes) { _, _ ->
-                runOnDefaultDispatcher {
-                    (requireActivity() as RouteSettingsActivity).saveAndExit()
+                val host = requireActivity() as RouteSettingsActivity
+                host.pendingJob = runOnDefaultDispatcher {
+                    host.saveAndExit()
                 }
             }
             setNegativeButton(R.string.no) { _, _ ->
@@ -205,10 +211,11 @@ class RouteSettingsActivity(
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
             setTitle(R.string.delete_route_prompt)
             setPositiveButton(R.string.yes) { _, _ ->
-                runOnDefaultDispatcher {
+                val host = requireActivity() as RouteSettingsActivity
+                host.pendingJob = runOnDefaultDispatcher {
                     ProfileManager.deleteRule(arg.ruleId)
                 }
-                requireActivity().finish()
+                host.finish()
             }
             setNegativeButton(R.string.no, null)
         }
@@ -222,7 +229,7 @@ class RouteSettingsActivity(
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setSupportActionBar(findViewById(R.id.toolbar))
-        supportActionBar?.apply {
+        supportActionBar!!.apply {
             setTitle(R.string.cag_route)
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
@@ -231,7 +238,7 @@ class RouteSettingsActivity(
         if (savedInstanceState == null) {
             val editingId = intent.getLongExtra(EXTRA_ROUTE_ID, 0L)
             DataStore.editingId = editingId
-            runOnDefaultDispatcher {
+            pendingJob = runOnDefaultDispatcher {
                 if (editingId == 0L) {
                     init(intent.getStringExtra(EXTRA_PACKAGE_NAME))
                 } else {
@@ -246,18 +253,16 @@ class RouteSettingsActivity(
                 }
 
                 onMainDispatcher {
+                    if (isFinishing || isDestroyed) return@onMainDispatcher
                     supportFragmentManager.beginTransaction()
                         .replace(R.id.settings, MyPreferenceFragmentCompat())
-                        .commit()
+                        .commitAllowingStateLoss()
 
                     DataStore.dirty = false
                     DataStore.profileCacheStore.registerChangeListener(this@RouteSettingsActivity)
                 }
             }
-
-
         }
-
     }
 
     suspend fun saveAndExit() {
@@ -274,21 +279,22 @@ class RouteSettingsActivity(
 
         val editingId = DataStore.editingId
         if (editingId == 0L) {
-            if (intent.hasExtra(EXTRA_PACKAGE_NAME)) {
-                setResult(RESULT_OK, Intent())
-            }
-
             ProfileManager.createRule(RuleEntity().apply { serialize() })
+            onMainDispatcher {
+                if (intent.hasExtra(EXTRA_PACKAGE_NAME)) {
+                    setResult(RESULT_OK, Intent())
+                }
+                finish()
+            }
         } else {
             val entity = SagerDatabase.rulesDao.getById(DataStore.editingId)
             if (entity == null) {
-                finish()
+                onMainDispatcher { finish() }
                 return
             }
             ProfileManager.updateRule(entity.apply { serialize() })
+            onMainDispatcher { finish() }
         }
-        finish()
-
     }
 
     val child by lazy { supportFragmentManager.findFragmentById(R.id.settings) as MyPreferenceFragmentCompat }
@@ -366,20 +372,16 @@ class RouteSettingsActivity(
             }
 
             R.id.action_apply -> {
-                runOnDefaultDispatcher {
-                    activity?.saveAndExit()
+                val host = activity
+                if (host != null) {
+                    host.pendingJob = runOnDefaultDispatcher {
+                        host.saveAndExit()
+                    }
                 }
                 true
             }
 
             else -> false
-        }
-
-        override fun onDisplayPreferenceDialog(preference: Preference) {
-            activity?.apply {
-                if (displayPreferenceDialog(preference)) return
-            }
-            super.onDisplayPreferenceDialog(preference)
         }
 
     }

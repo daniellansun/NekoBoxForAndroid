@@ -48,22 +48,17 @@ class QRCodeDialog() : DialogFragment() {
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
     ) = try {
         // get display size
-        var pixelMin = 0
-
-        try {
-            val displayMetrics: DisplayMetrics = requireContext().resources.displayMetrics
-            val height: Int = displayMetrics.heightPixels
-            val width: Int = displayMetrics.widthPixels
-            pixelMin = if (height > width) width else height
-            pixelMin = (pixelMin * 0.8).roundToInt()
-        } catch (e: Exception) {
-        }
+        val displayMetrics: DisplayMetrics = requireContext().resources.displayMetrics
+        val height: Int = displayMetrics.heightPixels
+        val width: Int = displayMetrics.widthPixels
+        val pixelMin = (minOf(height, width) * 0.8).roundToInt()
 
         val size = if (pixelMin > 0) pixelMin else resources.getDimensionPixelSize(R.dimen.qrcode_size)
 
         // draw QR Code
-        val url = arguments?.getString(KEY_URL)!!
-        val displayName = arguments?.getString(KEY_NAME)!!
+        val args = requireArguments()
+        val url = args.getString(KEY_URL)!!
+        val displayName = args.getString(KEY_NAME)!!
 
         val hints = mutableMapOf<EncodeHintType, Any>()
         if (!iso88591.canEncode(url)) hints[EncodeHintType.CHARACTER_SET] = StandardCharsets.UTF_8.name()
@@ -96,7 +91,7 @@ class QRCodeDialog() : DialogFragment() {
         }
     } catch (e: WriterException) {
         Logs.w(e)
-        (activity as MainActivity).snackbar(e.readableMessage).show()
+        (activity as? MainActivity)?.snackbar(e.readableMessage)?.show()
         dismiss()
         null
     }

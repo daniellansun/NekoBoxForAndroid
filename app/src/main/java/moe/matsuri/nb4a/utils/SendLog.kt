@@ -14,8 +14,14 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 
 object SendLog {
+    internal var logcatCommand: Array<String> = arrayOf("logcat", "-d")
+    internal var logcatProcessStarter: () -> Process = {
+        Runtime.getRuntime().exec(logcatCommand)
+    }
+
     // Create full log and send
     fun sendLog(context: Context, title: String) {
         val logFile = File.createTempFile(
@@ -30,11 +36,16 @@ object SendLog {
         logFile.writeText(report)
 
         try {
-            Runtime.getRuntime().exec(arrayOf("logcat", "-d")).inputStream.use(
-                FileOutputStream(
-                    logFile, true
+            val process = logcatProcessStarter()
+            try {
+                process.inputStream.use(
+                    FileOutputStream(
+                        logFile, true
+                    )
                 )
-            )
+            } finally {
+                process.destroy()
+            }
             logFile.appendText("\n")
         } catch (e: IOException) {
             Logs.w(e)
@@ -57,6 +68,19 @@ object SendLog {
         )
     }
 
+    internal fun readStreamTail(stream: InputStream, len: Long, max: Long): ByteArray {
+        if (max in 1 until len) {
+            // skip() may return short. Loop so the tail length stays `max`.
+            var remaining = len - max
+            while (remaining > 0L) {
+                val skipped = stream.skip(remaining)
+                if (skipped <= 0L) break
+                remaining -= skipped
+            }
+        }
+        return stream.readBytes()
+    }
+
     // Get log bytes from neko.log
     fun getNekoLog(max: Long): ByteArray {
         return try {
@@ -64,18 +88,11 @@ object SendLog {
                 SagerNet.application.cacheDir,
                 "neko.log"
             )
-            FileInputStream(file).use { stream ->
-                val len = file.length()
-                if (max in 1 until len) {
-                    // skip() may return short. Loop so the tail length stays `max`.
-                    var remaining = len - max
-                    while (remaining > 0L) {
-                        val skipped = stream.skip(remaining)
-                        if (skipped <= 0L) break
-                        remaining -= skipped
-                    }
-                }
-                stream.readBytes()
+            val stream = FileInputStream(file)
+            try {
+                readStreamTail(stream, file.length(), max)
+            } finally {
+                stream.close()
             }
         } catch (e: Exception) {
             e.stackTraceToString().toByteArray()

@@ -2,6 +2,7 @@ package io.nekohasekai.sagernet.fmt.snell
 
 import io.nekohasekai.sagernet.ktx.urlSafe
 import io.nekohasekai.sagernet.ktx.unUrlSafe
+import io.nekohasekai.sagernet.ktx.wrapIPV6Host
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // URI 格式: snell://base64(psk)@server:port?version=6&userkey=base64(userkey)&mode=default&reuse=true&network=tcp#name
@@ -31,7 +32,7 @@ fun parseSnell(url: String): SnellBean {
 fun SnellBean.toUri(): String {
     val builder = StringBuilder("snell://")
     builder.append(psk.urlSafe()).append("@")
-    builder.append(serverAddress).append(":").append(serverPort)
+    builder.append(serverAddress.wrapIPV6Host()).append(":").append(serverPort)
 
     val params = mutableListOf<String>()
     params.add("version=$version")

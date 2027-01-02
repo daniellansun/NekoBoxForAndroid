@@ -23,10 +23,21 @@ import io.nekohasekai.sagernet.ktx.broadcastReceiver
 class VpnRequestActivity : AppCompatActivity() {
     private var receiver: BroadcastReceiver? = null
 
+    internal fun isKeyguardLocked(km: KeyguardManager?): Boolean = km?.isKeyguardLocked == true
+
+    private fun unregisterUnlockReceiver() {
+        val current = receiver ?: return
+        receiver = null
+        unregisterReceiver(current)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (getSystemService<KeyguardManager>()!!.isKeyguardLocked) {
-            receiver = broadcastReceiver { _, _ -> connect.launch(null) }
+        if (isKeyguardLocked(getSystemService())) {
+            receiver = broadcastReceiver { _, _ ->
+                unregisterUnlockReceiver()
+                connect.launch(null)
+            }
             if (SDK_INT >= 33) {
                 registerReceiver(
                     receiver,
@@ -46,7 +57,7 @@ class VpnRequestActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (receiver != null) unregisterReceiver(receiver)
+        unregisterUnlockReceiver()
     }
 
     class StartService : ActivityResultContract<Void?, Boolean>() {
@@ -65,7 +76,7 @@ class VpnRequestActivity : AppCompatActivity() {
         }
 
         override fun createIntent(context: Context, input: Void?) =
-            cachedIntent!!.also { cachedIntent = null }
+            cachedIntent?.also { cachedIntent = null } ?: VpnService.prepare(context) ?: Intent()
 
         override fun parseResult(resultCode: Int, intent: Intent?) =
             if (resultCode == Activity.RESULT_OK) {

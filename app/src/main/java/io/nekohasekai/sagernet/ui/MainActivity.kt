@@ -53,6 +53,7 @@ import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.ui.MessageStore
 import io.nekohasekai.sagernet.ktx.Logs
+import kotlinx.coroutines.Job
 import moe.matsuri.nb4a.utils.Util
 
 class MainActivity : ThemedActivity(),
@@ -63,6 +64,8 @@ class MainActivity : ThemedActivity(),
     lateinit var binding: LayoutMainBinding
     lateinit var navigation: NavigationView
     private var currentMainFragment: ToolbarFragment? = null
+    internal var pendingMainJob: Job? = null
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -185,7 +188,7 @@ class MainActivity : ThemedActivity(),
 
     fun refreshNavMenu(clashApi: Boolean) {
         if (::navigation.isInitialized) {
-            navigation.menu.findItem(R.id.nav_traffic)?.isVisible = clashApi
+            navigation.menu.findItem(R.id.nav_traffic)!!.isVisible = clashApi
         }
     }
 
@@ -194,7 +197,7 @@ class MainActivity : ThemedActivity(),
 
         val uri = intent.data ?: return
 
-        runOnDefaultDispatcher {
+        pendingMainJob = runOnDefaultDispatcher {
             if (uri.scheme == "sn" && uri.host == "subscription" || uri.scheme == "clash") {
                 importSubscription(uri)
             } else {
@@ -204,10 +207,11 @@ class MainActivity : ThemedActivity(),
     }
 
     fun urlTest(): Int {
-        if (!DataStore.serviceState.connected || connection.service == null) {
+        val service = connection.service
+        if (!DataStore.serviceState.connected || service == null) {
             error("not started")
         }
-        return connection.service!!.urlTest()
+        return service.urlTest()
     }
 
     suspend fun importSubscription(uri: Uri) {
@@ -238,9 +242,8 @@ class MainActivity : ThemedActivity(),
             }
         }
 
-        val name = group.name.takeIf { !it.isNullOrBlank() } ?: group.subscription?.link
-        ?: group.subscription?.token
-        if (name.isNullOrBlank()) return
+        val name = group.name.takeIf { !it.isNullOrBlank() } ?: group.subscription!!.link
+        if (name.isBlank()) return
 
         group.name = group.name.takeIf { !it.isNullOrBlank() }
             ?: ("Subscription #" + System.currentTimeMillis())
@@ -252,7 +255,7 @@ class MainActivity : ThemedActivity(),
             MaterialAlertDialogBuilder(this@MainActivity).setTitle(R.string.subscription_import)
                 .setMessage(getString(R.string.subscription_import_message, name))
                 .setPositiveButton(R.string.yes) { _, _ ->
-                    runOnDefaultDispatcher {
+                    pendingMainJob = runOnDefaultDispatcher {
                         finishImportSubscription(group)
                     }
                 }
@@ -282,7 +285,7 @@ class MainActivity : ThemedActivity(),
             MaterialAlertDialogBuilder(this@MainActivity).setTitle(R.string.profile_import)
                 .setMessage(getString(R.string.profile_import_message, profile.displayName()))
                 .setPositiveButton(R.string.yes) { _, _ ->
-                    runOnDefaultDispatcher {
+                    pendingMainJob = runOnDefaultDispatcher {
                         finishImportProfile(profile)
                     }
                 }
@@ -324,7 +327,7 @@ class MainActivity : ThemedActivity(),
             .setPositiveButton(R.string.action_download) { _, _ ->
                 showDownloadDialog(pluginEntity)
             }
-            .setNeutralButton(android.R.string.cancel, null)
+            .setNegativeButton(android.R.string.cancel, null)
             .setNeutralButton(R.string.action_learn_more) { _, _ ->
                 launchCustomTab("https://matsuridayo.github.io/nb4a-plugin/")
             }
@@ -347,14 +350,13 @@ class MainActivity : ThemedActivity(),
         }
 
         items.add(getString(R.string.download))
-        val downloadIndex = index
 
         MaterialAlertDialogBuilder(this).setTitle(pluginEntry.name)
             .setItems(items.toTypedArray()) { _, which ->
                 when (which) {
                     playIndex -> launchCustomTab("https://play.google.com/store/apps/details?id=${pluginEntry.packageName}")
                     fdroidIndex -> launchCustomTab("https://f-droid.org/packages/${pluginEntry.packageName}/")
-                    downloadIndex -> launchCustomTab(pluginEntry.downloadSource.downloadLink)
+                    else -> launchCustomTab(pluginEntry.downloadSource.downloadLink)
                 }
             }
             .show()
@@ -448,10 +450,11 @@ class MainActivity : ThemedActivity(),
         animate: Boolean = false,
         animateControls: Boolean = animate,
     ) {
+        val lastState = DataStore.serviceState
         DataStore.serviceState = state
         refreshConfigurationProfileState()
 
-        binding.fab.changeState(state, DataStore.serviceState, animate)
+        binding.fab.changeState(state, lastState, animate)
         binding.stats.changeState(state)
         syncMainControls(
             showWhenConnected = state == BaseService.State.Connected,
@@ -476,7 +479,7 @@ class MainActivity : ThemedActivity(),
     val connection = SagerConnection(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND, true)
     override fun onServiceConnected(service: ISagerNetService) = changeState(
         try {
-            BaseService.State.values()[service.state]
+            BaseService.State.values().getOrElse(service.state) { BaseService.State.Idle }
         } catch (_: RemoteException) {
             BaseService.State.Idle
         }
@@ -507,7 +510,7 @@ class MainActivity : ThemedActivity(),
         DataStore.selectedProxy = id
         DataStore.currentProfile = id
         refreshConfigurationProfileState()
-        runOnDefaultDispatcher {
+        pendingMainJob = runOnDefaultDispatcher {
             ProfileManager.postUpdate(old, true)
             ProfileManager.postUpdate(id, true)
         }
@@ -548,9 +551,10 @@ class MainActivity : ThemedActivity(),
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (super.onKeyDown(keyCode, event)) return true
+
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (super.onKeyDown(keyCode, event)) return true
                 binding.drawerLayout.open()
                 navigation.requestFocus()
             }
@@ -563,7 +567,6 @@ class MainActivity : ThemedActivity(),
             }
         }
 
-        if (super.onKeyDown(keyCode, event)) return true
         if (binding.drawerLayout.isOpen) return false
 
         val fragment =

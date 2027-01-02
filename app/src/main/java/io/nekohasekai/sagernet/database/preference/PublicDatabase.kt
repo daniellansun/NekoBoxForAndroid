@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.database.preference
 
+import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -13,9 +14,9 @@ import kotlinx.coroutines.launch
 @GenerateRoomMigrations
 abstract class PublicDatabase : RoomDatabase() {
     companion object {
-        val instance by lazy {
-            SagerNet.application.getDatabasePath(Key.DB_PROFILE).parentFile?.mkdirs()
-            Room.databaseBuilder(SagerNet.application, PublicDatabase::class.java, Key.DB_PUBLIC)
+        internal fun buildDatabase(context: Context): PublicDatabase {
+            context.getDatabasePath(Key.DB_PUBLIC).parentFile?.mkdirs()
+            return Room.databaseBuilder(context, PublicDatabase::class.java, Key.DB_PUBLIC)
                 .setJournalMode(JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
                 .enableMultiInstanceInvalidation()
@@ -23,6 +24,8 @@ abstract class PublicDatabase : RoomDatabase() {
                 .setQueryExecutor { GlobalScope.launch { it.run() } }
                 .build()
         }
+
+        val instance by lazy { buildDatabase(SagerNet.application) }
 
         // Unit tests assign this before any read. Production leaves it null and uses Room.
         @Volatile

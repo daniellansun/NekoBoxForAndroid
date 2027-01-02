@@ -26,7 +26,7 @@ fun parseTuic(url: String): TuicBean {
         if (rawUser.contains(":")) {
             val parts = rawUser.split(":", limit = 2)
             uuid = parts[0]
-            token = parts.getOrElse(1) { "" }
+            token = parts[1]
         } else {
             uuid = rawUser
             token = rawPass

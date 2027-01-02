@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Build.VERSION_CODES
 import androidx.annotation.RequiresApi
 import io.nekohasekai.sagernet.SagerNet
+import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.bg.ServiceNotification
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.SagerDatabase
@@ -54,12 +55,7 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
             return "android"
         }
 
-        val packageNames = PackageCache.uidMap[uid]
-        if (!packageNames.isNullOrEmpty()) for (packageName in packageNames) {
-            return packageName
-        }
-
-        error("unknown uid $uid")
+        return PackageCache.uidMap[uid]?.firstOrNull() ?: error("unknown uid $uid")
     }
 
     override fun uidByPackageName(packageName: String): Int {
@@ -81,27 +77,31 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
         return DataStore.rulesProvider == 0
     }
 
+    internal suspend fun applySelectorProxySelected(service: BaseService.Interface, tag: String) {
+        val data = service.data
+        val proxy = data.proxy ?: return
+        val id = proxy.config.profileTagMap
+            .filterValues { it == tag }.keys.firstOrNull() ?: -1
+        val ent = SagerDatabase.proxyDao.getById(id) ?: return
+        // traffic & title
+        proxy.looper?.selectMain(id)
+        proxy.displayProfileName = ServiceNotification.genTitle(ent)
+        data.notification?.postNotificationTitle(proxy.displayProfileName)
+        // post binder
+        data.binder.broadcast { b ->
+            b.cbSelectorUpdate(id)
+        }
+    }
+
     override fun selector_OnProxySelected(selectorTag: String, tag: String) {
         if (selectorTag != "proxy") {
             Logs.d("other selector: $selectorTag")
             return
         }
         Libcore.resetAllConnections(true)
-        DataStore.baseService?.apply {
+        DataStore.baseService?.let { service ->
             runOnDefaultDispatcher {
-                val id = data.proxy!!.config.profileTagMap
-                    .filterValues { it == tag }.keys.firstOrNull() ?: -1
-                val ent = SagerDatabase.proxyDao.getById(id) ?: return@runOnDefaultDispatcher
-                // traffic & title
-                data.proxy?.apply {
-                    looper?.selectMain(id)
-                    displayProfileName = ServiceNotification.genTitle(ent)
-                    data.notification?.postNotificationTitle(displayProfileName)
-                }
-                // post binder
-                data.binder.broadcast { b ->
-                    b.cbSelectorUpdate(id)
-                }
+                applySelectorProxySelected(service, tag)
             }
         }
     }

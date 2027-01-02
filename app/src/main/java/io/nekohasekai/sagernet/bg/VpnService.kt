@@ -34,6 +34,7 @@ class VpnService : BaseVpnService(),
     }
 
     var conn: ParcelFileDescriptor? = null
+        private set
 
     private var metered = false
 
@@ -45,7 +46,13 @@ class VpnService : BaseVpnService(),
 
         if (DataStore.enableHevTun) {
             val tunFd = establishTun()
-            HevTunRuntime.start(this, tunFd)
+            try {
+                HevTunRuntime.start(this, tunFd)
+            } catch (t: Throwable) {
+                conn!!.close()
+                conn = null
+                throw t
+            }
         }
     }
 
@@ -138,14 +145,12 @@ class VpnService : BaseVpnService(),
         }
 
         updateUnderlyingNetwork(builder)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(metered)
 
         // app route
         val packageName = packageName
         val proxyApps = DataStore.proxyApps
         var bypass = DataStore.bypass
-        val workaroundSYSTEM = false /* DataStore.tunImplementation == TunImplementation.SYSTEM */
-        val needBypassRootUid = workaroundSYSTEM || data.proxy!!.config.trafficMap.values.any {
+        val needBypassRootUid = data.proxy!!.config.trafficMap.values.any {
             it[0].hysteriaBean?.protocol == HysteriaBean.PROTOCOL_FAKETCP
         }
 
@@ -215,7 +220,7 @@ class VpnService : BaseVpnService(),
         }
 
         metered = DataStore.meteredNetwork
-        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(metered)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(metered)
         conn = builder.establish() ?: throw NullConnectionException()
 
         return conn!!.fd
@@ -223,10 +228,9 @@ class VpnService : BaseVpnService(),
 
     fun updateUnderlyingNetwork(builder: Builder? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-            SagerNet.underlyingNetwork?.let {
-                builder?.setUnderlyingNetworks(arrayOf(SagerNet.underlyingNetwork))
-                    ?: setUnderlyingNetworks(arrayOf(SagerNet.underlyingNetwork))
-            }
+            val network = SagerNet.underlyingNetwork ?: return
+            builder?.setUnderlyingNetworks(arrayOf(network))
+                ?: setUnderlyingNetworks(arrayOf(network))
         }
     }
 
