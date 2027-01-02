@@ -8,6 +8,7 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/nekoutils"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing/common"
 )
 
 type geosite struct {
@@ -18,6 +19,10 @@ func (g *geosite) Open(path string) error {
 	geositeReader, _, err := geosites.Open(path)
 	g.geositeReader = geositeReader
 	return err
+}
+
+func (g *geosite) Close() error {
+	return common.Close(g.geositeReader)
 }
 
 func (g *geosite) Rules(code string) ([]option.HeadlessRule, error) {
@@ -49,6 +54,7 @@ func init() {
 		if err := g.Open(filepath.Join(externalAssetsPath, "geosite.db")); err != nil {
 			return nil, err
 		}
+		defer g.Close()
 		return g.Rules(name)
 	}
 }

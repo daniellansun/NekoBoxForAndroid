@@ -76,13 +76,27 @@ func (c *Client) SetSoftwareName(name string) {
 	c.softwareName = name
 }
 
+var listenUDP = net.ListenUDP
+
+func (c *Client) resolveServerAddr() (*net.UDPAddr, error) {
+	addr := c.serverAddr
+	if addr == "" {
+		addr = DefaultServerAddr
+	}
+	serverUDPAddr, err := resolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if serverUDPAddr.IP == nil {
+		return nil, errors.New("invalid server address")
+	}
+	return serverUDPAddr, nil
+}
+
 // Discover contacts the STUN server and gets the response of NAT type, host
 // for UDP punching.
 func (c *Client) Discover() (NATType, *Host, error, bool) {
-	if c.serverAddr == "" {
-		c.SetServerAddr(DefaultServerAddr)
-	}
-	serverUDPAddr, err := net.ResolveUDPAddr("udp", c.serverAddr)
+	serverUDPAddr, err := c.resolveServerAddr()
 	if err != nil {
 		return NATError, nil, err, false
 	}
@@ -90,7 +104,7 @@ func (c *Client) Discover() (NATType, *Host, error, bool) {
 	// create a connection and close it at the end.
 	conn := c.conn
 	if conn == nil {
-		conn, err = net.ListenUDP("udp", nil)
+		conn, err = listenUDP("udp", nil)
 		if err != nil {
 			return NATError, nil, err, false
 		}
@@ -100,10 +114,7 @@ func (c *Client) Discover() (NATType, *Host, error, bool) {
 }
 
 func (c *Client) BehaviorTest() (*NATBehavior, error) {
-	if c.serverAddr == "" {
-		c.SetServerAddr(DefaultServerAddr)
-	}
-	serverUDPAddr, err := net.ResolveUDPAddr("udp", c.serverAddr)
+	serverUDPAddr, err := c.resolveServerAddr()
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +122,7 @@ func (c *Client) BehaviorTest() (*NATBehavior, error) {
 	// create a connection and close it at the end.
 	conn := c.conn
 	if conn == nil {
-		conn, err = net.ListenUDP("udp", nil)
+		conn, err = listenUDP("udp", nil)
 		if err != nil {
 			return nil, err
 		}
@@ -126,10 +137,7 @@ func (c *Client) Keepalive() (*Host, error) {
 	if c.conn == nil {
 		return nil, errors.New("no connection available")
 	}
-	if c.serverAddr == "" {
-		c.SetServerAddr(DefaultServerAddr)
-	}
-	serverUDPAddr, err := net.ResolveUDPAddr("udp", c.serverAddr)
+	serverUDPAddr, err := c.resolveServerAddr()
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +146,7 @@ func (c *Client) Keepalive() (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.packet == nil {
+	if resp == nil || resp.mappedAddr == nil {
 		return nil, errors.New("failed to contact")
 	}
 	return resp.mappedAddr, nil

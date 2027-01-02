@@ -5,46 +5,41 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
-	"unsafe"
 
 	N "github.com/sagernet/sing/common/network"
 )
 
 var (
-	netIndexOfLocal = -1
-	netIndexOfUid   = -1
-	nativeEndian    binary.ByteOrder
+	netIndexOfLocal                  = -1
+	netIndexOfUid                    = -1
+	nativeEndian    binary.ByteOrder = binary.NativeEndian
+	procNetDir                       = "/proc/net"
 )
-
-func init() {
-	var x uint32 = 0x01020304
-	if *(*byte)(unsafe.Pointer(&x)) == 0x01 {
-		nativeEndian = binary.BigEndian
-	} else {
-		nativeEndian = binary.LittleEndian
-	}
-}
 
 func ResolveSocketByProcSearch(network string, source, _ netip.AddrPort) int32 {
 	if netIndexOfLocal < 0 || netIndexOfUid < 0 {
 		return -1
 	}
 
-	path := "/proc/net/"
-
-	if network == N.NetworkTCP {
-		path += "tcp"
-	} else {
-		path += "udp"
+	var table string
+	switch N.NetworkName(network) {
+	case N.NetworkTCP:
+		table = "tcp"
+	case N.NetworkUDP:
+		table = "udp"
+	default:
+		return -1
 	}
 
 	if source.Addr().Is6() {
-		path += "6"
+		table += "6"
 	}
 
 	sIP := source.Addr().AsSlice()
@@ -52,26 +47,19 @@ func ResolveSocketByProcSearch(network string, source, _ netip.AddrPort) int32 {
 		return -1
 	}
 
-	var bytes [2]byte
-	binary.BigEndian.PutUint16(bytes[:], source.Port())
-	local := fmt.Sprintf("%s:%s", hex.EncodeToString(nativeEndianIP(sIP)), hex.EncodeToString(bytes[:]))
+	var portBytes [2]byte
+	binary.BigEndian.PutUint16(portBytes[:], source.Port())
+	local := fmt.Sprintf("%s:%s", hex.EncodeToString(nativeEndianIP(sIP)), hex.EncodeToString(portBytes[:]))
 
-	file, err := os.Open(path)
+	file, err := os.Open(filepath.Join(procNetDir, table))
 	if err != nil {
 		return -1
 	}
-
 	defer file.Close()
 
-	reader := bufio.NewReader(file)
-
-	for {
-		row, _, err := reader.ReadLine()
-		if err != nil {
-			return -1
-		}
-
-		fields := strings.Fields(string(row))
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
 
 		if len(fields) <= netIndexOfLocal || len(fields) <= netIndexOfUid {
 			continue
@@ -86,9 +74,13 @@ func ResolveSocketByProcSearch(network string, source, _ netip.AddrPort) int32 {
 			return int32(uid)
 		}
 	}
+	return -1
 }
 
 func nativeEndianIP(ip net.IP) []byte {
+	if len(ip)%4 != 0 {
+		return nil
+	}
 	result := make([]byte, len(ip))
 
 	for i := 0; i < len(ip); i += 4 {
@@ -100,24 +92,27 @@ func nativeEndianIP(ip net.IP) []byte {
 	return result
 }
 
-func init() {
-	file, err := os.Open("/proc/net/tcp")
+func parseProcNetHeaderFile(path string) (int, int) {
+	file, err := os.Open(path)
 	if err != nil {
-		return
+		return -1, -1
 	}
-
 	defer file.Close()
 
-	reader := bufio.NewReader(file)
+	return parseProcNetHeader(file)
+}
 
-	header, _, err := reader.ReadLine()
-	if err != nil {
-		return
+func parseProcNetHeader(r io.Reader) (int, int) {
+	scanner := bufio.NewScanner(r)
+	if !scanner.Scan() {
+		return -1, -1
 	}
 
-	columns := strings.Fields(string(header))
+	columns := strings.Fields(scanner.Text())
 
 	var txQueue, rxQueue, tr, tmWhen bool
+	localIdx := -1
+	uidIdx := -1
 
 	for idx, col := range columns {
 		offset := 0
@@ -140,9 +135,14 @@ func init() {
 		case "tm->when":
 			tmWhen = true
 		case "local_address":
-			netIndexOfLocal = idx + offset
+			localIdx = idx + offset
 		case "uid":
-			netIndexOfUid = idx + offset
+			uidIdx = idx + offset
 		}
 	}
+	return localIdx, uidIdx
+}
+
+func init() {
+	netIndexOfLocal, netIndexOfUid = parseProcNetHeaderFile(filepath.Join(procNetDir, "tcp"))
 }

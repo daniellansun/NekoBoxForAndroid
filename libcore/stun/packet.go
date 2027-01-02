@@ -18,8 +18,11 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"io"
 	"math"
 )
+
+var randReader io.Reader = rand.Reader
 
 type packet struct {
 	types      uint16
@@ -32,7 +35,7 @@ func newPacket() (*packet, error) {
 	v := new(packet)
 	v.transID = make([]byte, 16)
 	binary.BigEndian.PutUint32(v.transID[:4], magicCookie)
-	_, err := rand.Read(v.transID[4:])
+	_, err := io.ReadFull(randReader, v.transID[4:])
 	if err != nil {
 		return nil, err
 	}
@@ -50,28 +53,36 @@ func newPacketFromBytes(packetBytes []byte) (*packet, error) {
 	}
 	pkt := new(packet)
 	pkt.types = binary.BigEndian.Uint16(packetBytes[0:2])
-	pkt.length = binary.BigEndian.Uint16(packetBytes[2:4])
-	pkt.transID = packetBytes[4:20]
+	msgLen := int(binary.BigEndian.Uint16(packetBytes[2:4]))
+	body := packetBytes[20:]
+	if msgLen > len(body) {
+		return nil, errors.New("Received data format mismatch.")
+	}
+	body = body[:msgLen]
+	pkt.transID = make([]byte, 16)
+	copy(pkt.transID, packetBytes[4:20])
 	pkt.attributes = make([]attribute, 0, 10)
-	packetBytes = packetBytes[20:]
-	for pos := uint16(0); pos+4 < uint16(len(packetBytes)); {
-		types := binary.BigEndian.Uint16(packetBytes[pos : pos+2])
-		length := binary.BigEndian.Uint16(packetBytes[pos+2 : pos+4])
-		end := pos + 4 + length
-		if end < pos+4 || end > uint16(len(packetBytes)) {
+	for pos := 0; pos < len(body); {
+		if pos+4 > len(body) {
 			return nil, errors.New("Received data format mismatch.")
 		}
-		value := packetBytes[pos+4 : end]
+		types := binary.BigEndian.Uint16(body[pos : pos+2])
+		length := int(binary.BigEndian.Uint16(body[pos+2 : pos+4]))
+		paddedEnd := pos + 4 + align(length)
+		if paddedEnd > len(body) {
+			return nil, errors.New("Received data format mismatch.")
+		}
+		value := body[pos+4 : pos+4+length]
 		attribute := newAttribute(types, value)
 		pkt.addAttribute(*attribute)
-		pos += align(length) + 4
+		pos = paddedEnd
 	}
 	return pkt, nil
 }
 
 func (v *packet) addAttribute(a attribute) {
 	v.attributes = append(v.attributes, a)
-	v.length += align(a.length) + 4
+	v.length += uint16(align(int(a.length)) + 4)
 }
 
 func (v *packet) bytes() []byte {
@@ -85,7 +96,7 @@ func (v *packet) bytes() []byte {
 		packetBytes = append(packetBytes, buf...)
 		binary.BigEndian.PutUint16(buf, a.length)
 		packetBytes = append(packetBytes, buf...)
-		packetBytes = append(packetBytes, a.value...)
+		packetBytes = append(packetBytes, padding(a.value)...)
 	}
 	return packetBytes
 }

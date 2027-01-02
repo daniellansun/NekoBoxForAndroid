@@ -7,12 +7,15 @@ import (
 	"io"
 	"libcore/device"
 	"log"
+	"net"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
-	"github.com/matsuridayo/libneko/protect_server"
 	"github.com/matsuridayo/libneko/speedtest"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/boxapi"
@@ -32,7 +35,16 @@ func init() {
 	dialer.DoNotSelectInterface = true
 }
 
-var mainInstance *BoxInstance
+var (
+	mainAccess         sync.Mutex
+	mainInstance       *BoxInstance
+	protectCloser      io.Closer
+	protectSocketPath  = "protect_path"
+	protectReadTimeout = 2 * time.Second
+	syscallRecvmsg     = syscall.Recvmsg
+	readBuildInfo      = debug.ReadBuildInfo
+	speedtestUrlTest   = speedtest.UrlTest
+)
 
 func VersionBox() string {
 	version := []string{
@@ -41,7 +53,7 @@ func VersionBox() string {
 	}
 
 	var tags string
-	debugInfo, loaded := debug.ReadBuildInfo()
+	debugInfo, loaded := readBuildInfo()
 	if loaded {
 		for _, setting := range debugInfo.Settings {
 			switch setting.Key {
@@ -84,6 +96,11 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 
 	// create box context
 	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		if b == nil {
+			cancel()
+		}
+	}()
 	ctx = box.Context(ctx,
 		nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(),
 		nekoboxAndroidDNSTransportRegistry(localTransport), nekoboxAndroidServiceRegistry(),
@@ -105,7 +122,6 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 		PlatformLogWriter: boxPlatformLogWriter,
 	})
 	if err != nil {
-		cancel()
 		return nil, fmt.Errorf("create service: %v", err)
 	}
 
@@ -151,20 +167,22 @@ func (b *BoxInstance) Close() (err error) {
 	b.state = 2
 
 	// clear main instance
+	mainAccess.Lock()
 	if mainInstance == b {
 		mainInstance = nil
-		goServeProtect(false)
+		goServeProtectLocked(false)
 	}
+	mainAccess.Unlock()
 
 	// close box
 	if b.cancel != nil {
 		b.cancel()
 	}
 	if b.Box != nil {
-		b.Box.Close()
+		err = b.Box.Close()
 	}
 
-	return nil
+	return err
 }
 
 func (b *BoxInstance) Sleep() {
@@ -181,8 +199,18 @@ func (b *BoxInstance) Wake() {
 }
 
 func (b *BoxInstance) SetAsMain() {
+	if b == nil {
+		return
+	}
+	b.access.Lock()
+	defer b.access.Unlock()
+	if b.state == 2 {
+		return
+	}
+	mainAccess.Lock()
 	mainInstance = b
-	goServeProtect(true)
+	goServeProtectLocked(true)
+	mainAccess.Unlock()
 }
 
 func (b *BoxInstance) SetV2rayStats(outbounds string) {
@@ -190,6 +218,9 @@ func (b *BoxInstance) SetV2rayStats(outbounds string) {
 	defer b.access.Unlock()
 	if b.v2api != nil {
 		log.Println("duplicate call of SetV2rayStats")
+		return
+	}
+	if b.Box == nil {
 		return
 	}
 	b.v2api = boxapi.NewSbV2rayServer(option.V2RayStatsServiceOptions{
@@ -220,35 +251,144 @@ func (b *BoxInstance) SelectOutbound(tag string) bool {
 
 func UrlTest(i *BoxInstance, link string, timeout int32) (latency int32, err error) {
 	defer device.DeferPanicToError("box.UrlTest", func(err_ error) { err = err_ })
+	target := i
+	if target == nil {
+		mainAccess.Lock()
+		target = mainInstance
+		mainAccess.Unlock()
+	}
+	if target == nil {
+		// test direct
+		return speedtestUrlTest(boxapi.CreateProxyHttpClient(nil, nil), link, timeout, speedtest.UrlTestStandard_RTT)
+	}
+	target.access.Lock()
+	if target.state == 2 {
+		target.access.Unlock()
+		return 0, errors.New("instance closed")
+	}
 	var connectionTracker adapter.ConnectionTracker
-	// test i
-	if i != nil {
-		if i.v2api != nil {
-			connectionTracker = i.v2api.StatsService()
-		}
-		return speedtest.UrlTest(boxapi.CreateProxyHttpClient(i.Box, connectionTracker), link, timeout, speedtest.UrlTestStandard_RTT)
+	if target.v2api != nil {
+		connectionTracker = target.v2api.StatsService()
 	}
-	// test direct
-	if mainInstance == nil {
-		return speedtest.UrlTest(boxapi.CreateProxyHttpClient(nil, nil), link, timeout, speedtest.UrlTestStandard_RTT)
-	}
-	// test mainInstance
-	if mainInstance.v2api != nil {
-		connectionTracker = mainInstance.v2api.StatsService()
-	}
-	return speedtest.UrlTest(boxapi.CreateProxyHttpClient(mainInstance.Box, connectionTracker), link, timeout, speedtest.UrlTestStandard_RTT)
+	targetBox := target.Box
+	target.access.Unlock()
+	return speedtestUrlTest(boxapi.CreateProxyHttpClient(targetBox, connectionTracker), link, timeout, speedtest.UrlTestStandard_RTT)
 }
 
-var protectCloser io.Closer
-
 func goServeProtect(start bool) {
+	mainAccess.Lock()
+	defer mainAccess.Unlock()
+	goServeProtectLocked(start)
+}
+
+func goServeProtectLocked(start bool) {
 	if protectCloser != nil {
-		protectCloser.Close()
+		_ = protectCloser.Close()
 		protectCloser = nil
 	}
 	if start {
-		protectCloser = protect_server.ServeProtect("protect_path", false, 0, func(fd int) {
-			intfBox.AutoDetectInterfaceControl(int32(fd))
+		platformIntf := intfBox
+		protectCloser = serveProtect(protectSocketPath, func(fd int) {
+			if platformIntf != nil {
+				_ = platformIntf.AutoDetectInterfaceControl(int32(fd))
+			}
 		})
 	}
+}
+
+type protectServer struct {
+	listener *net.UnixListener
+	wg       sync.WaitGroup
+}
+
+func (s *protectServer) Close() error {
+	err := s.listener.Close()
+	s.wg.Wait()
+	return err
+}
+
+func serveProtect(path string, protectCtl func(fd int)) io.Closer {
+	_ = os.Remove(path)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		log.Println("serveProtect listen:", err)
+		return nil
+	}
+	_ = os.Chmod(path, 0777)
+
+	timeout := protectReadTimeout
+	s := &protectServer{listener: l}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		for {
+			c, err := l.AcceptUnix()
+			if err != nil {
+				return
+			}
+			s.wg.Add(1)
+			go func(conn *net.UnixConn) {
+				defer s.wg.Done()
+				handleProtectConn(conn, timeout, protectCtl)
+			}(c)
+		}
+	}()
+	return s
+}
+
+func handleProtectConn(c *net.UnixConn, timeout time.Duration, protectCtl func(fd int)) {
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(timeout))
+	fd, err := readOneFd(c)
+	if err != nil {
+		return
+	}
+	defer syscall.Close(fd)
+	if protectCtl != nil {
+		protectCtl(fd)
+	}
+	_, _ = c.Write([]byte{1})
+}
+
+func readOneFd(c *net.UnixConn) (int, error) {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return -1, err
+	}
+	var dummy [1]byte
+	buf := make([]byte, syscall.CmsgSpace(4))
+	var oobn int
+	var recvErr error
+	readErr := raw.Read(func(fd uintptr) bool {
+		_, oobn, _, _, recvErr = syscallRecvmsg(int(fd), dummy[:], buf, 0)
+		return recvErr != syscall.EAGAIN
+	})
+	if readErr != nil {
+		return -1, readErr
+	}
+	if recvErr != nil {
+		return -1, recvErr
+	}
+	return parseOneFd(buf[:oobn])
+}
+
+func parseOneFd(oob []byte) (int, error) {
+	msgs, err := syscall.ParseSocketControlMessage(oob)
+	if err != nil {
+		return -1, err
+	}
+	var fds []int
+	for _, msg := range msgs {
+		parsed, parseErr := syscall.ParseUnixRights(&msg)
+		if parseErr == nil {
+			fds = append(fds, parsed...)
+		}
+	}
+	if len(fds) != 1 {
+		for _, fd := range fds {
+			_ = syscall.Close(fd)
+		}
+		return -1, fmt.Errorf("invalid fds count: %d", len(fds))
+	}
+	return fds[0], nil
 }

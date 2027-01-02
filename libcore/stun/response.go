@@ -40,10 +40,12 @@ func newResponse(pkt *packet, conn net.PacketConn) *response {
 	}
 	resp.mappedAddr = mappedAddr
 	// compute identical
-	localAddrStr := conn.LocalAddr().String()
 	if mappedAddr != nil {
-		mappedAddrStr := mappedAddr.String()
-		resp.identical = isLocalAddress(localAddrStr, mappedAddrStr)
+		var localAddrStr string
+		if conn != nil && conn.LocalAddr() != nil {
+			localAddrStr = conn.LocalAddr().String()
+		}
+		resp.identical = isLocalAddress(localAddrStr, mappedAddr.String())
 	}
 	// compute changedAddr
 	changedAddr := pkt.getChangedAddr()

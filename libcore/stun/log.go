@@ -17,69 +17,72 @@ package stun
 import (
 	"log"
 	"os"
+	"sync/atomic"
 )
 
 // Logger is a simple logger specified for this STUN client.
 type Logger struct {
 	log.Logger
-	debug bool
-	info  bool
+	debug atomic.Bool
+	info  atomic.Bool
 }
 
 // NewLogger creates a default logger.
 func NewLogger() *Logger {
-	logger := &Logger{*log.New(os.Stdout, "", log.LstdFlags), false, false}
+	logger := &Logger{}
+	logger.SetOutput(os.Stdout)
+	logger.SetFlags(log.LstdFlags)
 	return logger
 }
 
 // SetDebug sets the logger running in debug mode or not.
 func (l *Logger) SetDebug(v bool) {
-	l.debug = v
+	l.debug.Store(v)
 }
 
 // SetInfo sets the logger running in info mode or not.
 func (l *Logger) SetInfo(v bool) {
-	l.info = v
+	l.info.Store(v)
 }
 
 // Debug outputs the log in the format of log.Print.
 func (l *Logger) Debug(v ...interface{}) {
-	if l.debug {
+	if l.debug.Load() {
 		l.Print(v...)
 	}
 }
 
 // Debugf outputs the log in the format of log.Printf.
 func (l *Logger) Debugf(format string, v ...interface{}) {
-	if l.debug {
+	if l.debug.Load() {
 		l.Printf(format, v...)
 	}
 }
 
 // Debugln outputs the log in the format of log.Println.
 func (l *Logger) Debugln(v ...interface{}) {
-	if l.debug {
+	if l.debug.Load() {
 		l.Println(v...)
 	}
 }
 
 // Info outputs the log in the format of log.Print.
 func (l *Logger) Info(v ...interface{}) {
-	if l.info {
+	if l.info.Load() {
 		l.Print(v...)
 	}
 }
 
 // Infof outputs the log in the format of log.Printf.
 func (l *Logger) Infof(format string, v ...interface{}) {
-	if l.info {
+	if l.info.Load() {
 		l.Printf(format, v...)
 	}
 }
 
 // Infoln outputs the log in the format of log.Println.
 func (l *Logger) Infoln(v ...interface{}) {
-	if l.info {
+	if l.info.Load() {
 		l.Println(v...)
 	}
 }

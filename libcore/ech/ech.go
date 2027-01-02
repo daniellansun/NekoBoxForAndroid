@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"reflect"
 
 	mDNS "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
@@ -20,8 +21,21 @@ type ECHClientConfig struct {
 	localDnsTransport adapter.DNSTransport
 }
 
+func isNilTransport(t adapter.DNSTransport) bool {
+	if t == nil {
+		return true
+	}
+	v := reflect.ValueOf(t)
+	return v.Kind() == reflect.Ptr && v.IsNil()
+}
+
 func NewECHClientConfig(domain string, tlsConfig *tls.Config, localDnsTransport adapter.DNSTransport) *ECHClientConfig {
-	config := tlsConfig.Clone()
+	var config *tls.Config
+	if tlsConfig != nil {
+		config = tlsConfig.Clone()
+	} else {
+		config = new(tls.Config)
+	}
 	config.ServerName = domain
 	return &ECHClientConfig{
 		Config:            config,
@@ -31,7 +45,7 @@ func NewECHClientConfig(domain string, tlsConfig *tls.Config, localDnsTransport 
 }
 
 func (s *ECHClientConfig) Client(ctx context.Context, conn net.Conn) (*tls.Conn, error) {
-	err := s.fetchEchKeys(ctx, conn)
+	err := s.fetchEchKeys(ctx)
 	if err != nil {
 		// allow empty ech keys
 		log.Println("fetchEchKeys:", err)
@@ -39,7 +53,7 @@ func (s *ECHClientConfig) Client(ctx context.Context, conn net.Conn) (*tls.Conn,
 	return tls.Client(conn, s.Config), nil
 }
 
-func (s *ECHClientConfig) fetchEchKeys(ctx context.Context, conn net.Conn) error {
+func (s *ECHClientConfig) fetchEchKeys(ctx context.Context) error {
 	message := &mDNS.Msg{
 		MsgHdr: mDNS.MsgHdr{
 			RecursionDesired: true,
@@ -52,12 +66,15 @@ func (s *ECHClientConfig) fetchEchKeys(ctx context.Context, conn net.Conn) error
 			},
 		},
 	}
-	if s.localDnsTransport == nil {
+	if isNilTransport(s.localDnsTransport) {
 		return os.ErrInvalid
 	}
 	response, err := s.localDnsTransport.Exchange(ctx, message)
 	if err != nil {
 		return exceptions.Cause(err, "fetch ECH config list")
+	}
+	if response == nil {
+		return exceptions.Cause(os.ErrInvalid, "fetch ECH config list")
 	}
 	if response.Rcode != mDNS.RcodeSuccess {
 		return exceptions.Cause(dns.RcodeError(response.Rcode), "fetch ECH config list")

@@ -57,16 +57,20 @@ func (c *Client) sendBindingReq(conn net.PacketConn, addr net.Addr, changeIP boo
 // Retransmissions continue with intervals of 1.6s until a response is
 // received, or a total of 9 requests have been sent.
 func (c *Client) send(pkt *packet, conn net.PacketConn, addr net.Addr) (*response, error) {
-	c.logger.Info("\n" + hex.Dump(pkt.bytes()))
+	reqBytes := pkt.bytes()
+	c.logger.Info("\n" + hex.Dump(reqBytes))
+	defer func() {
+		_ = conn.SetReadDeadline(time.Time{})
+	}()
 	timeout := defaultTimeout
 	packetBytes := make([]byte, maxPacketSize)
 	for i := 0; i < numRetransmit; i++ {
 		// Send packet to the server.
-		length, err := conn.WriteTo(pkt.bytes(), addr)
+		length, err := conn.WriteTo(reqBytes, addr)
 		if err != nil {
 			return nil, err
 		}
-		if length != len(pkt.bytes()) {
+		if length != len(reqBytes) {
 			return nil, errors.New("Error in sending data.")
 		}
 		err = conn.SetReadDeadline(time.Now().Add(time.Duration(timeout) * time.Millisecond))
@@ -80,7 +84,8 @@ func (c *Client) send(pkt *packet, conn net.PacketConn, addr net.Addr) (*respons
 			// Read from the port.
 			length, raddr, err := conn.ReadFrom(packetBytes)
 			if err != nil {
-				if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
+				var nerr net.Error
+				if errors.As(err, &nerr) && nerr.Timeout() {
 					break
 				}
 				return nil, err
@@ -96,8 +101,10 @@ func (c *Client) send(pkt *packet, conn net.PacketConn, addr net.Addr) (*respons
 			}
 			c.logger.Info("\n" + hex.Dump(packetBytes[0:length]))
 			resp := newResponse(p, conn)
-			resp.serverAddr = newHostFromStr(raddr.String())
-			return resp, err
+			if raddr != nil {
+				resp.serverAddr = newHostFromStr(raddr.String())
+			}
+			return resp, nil
 		}
 	}
 	return nil, nil

@@ -81,9 +81,11 @@ func (c *Client) discover(conn net.PacketConn, addr *net.UDPAddr) (_ NATType, _ 
 	changedAddr := resp.changedAddr
 	// mappedAddr is used as the return value, its IP is used for tests
 	mappedAddr := resp.mappedAddr
+	if mappedAddr == nil {
+		return NATError, nil, errors.New("Server error: no mapped address."), fakeFullCone
+	}
 	// Make sure IP and port are not changed.
-	if resp.serverAddr.IP() != addr.IP.String() ||
-		resp.serverAddr.Port() != uint16(addr.Port) {
+	if !addrCompare(resp.serverAddr, addr, false, false) {
 		fakeFullCone = true
 	}
 	// if changedAddr is not available, use otherAddr as changedAddr,
@@ -105,9 +107,7 @@ func (c *Client) discover(conn net.PacketConn, addr *net.UDPAddr) (_ NATType, _ 
 	}
 	c.logger.Debugln("Received:", resp)
 	// Make sure IP and port are changed.
-	if resp != nil &&
-		(resp.serverAddr.IP() == addr.IP.String() ||
-			resp.serverAddr.Port() == uint16(addr.Port)) {
+	if resp != nil && !addrCompare(resp.serverAddr, addr, true, true) {
 		fakeFullCone = true
 	}
 	if identical {
@@ -123,9 +123,10 @@ func (c *Client) discover(conn net.PacketConn, addr *net.UDPAddr) (_ NATType, _ 
 	// external IP.
 	c.logger.Debugln("Do Test1")
 	c.logger.Debugln("Send To:", changedAddr)
-	caddr, err := net.ResolveUDPAddr("udp", changedAddr.String())
+	caddr, err := resolveUDPAddr("udp", changedAddr.String())
 	if err != nil {
 		c.logger.Debugf("ResolveUDPAddr error: %v", err)
+		return NATError, mappedAddr, err, fakeFullCone
 	}
 	resp, err = c.test1(conn, caddr)
 	if err != nil {
@@ -138,9 +139,11 @@ func (c *Client) discover(conn net.PacketConn, addr *net.UDPAddr) (_ NATType, _ 
 		return NATUnknown, mappedAddr, nil, fakeFullCone
 	}
 	// Make sure IP/port is not changed.
-	if resp.serverAddr.IP() != caddr.IP.String() ||
-		resp.serverAddr.Port() != uint16(caddr.Port) {
+	if !addrCompare(resp.serverAddr, caddr, false, false) {
 		fakeFullCone = true
+	}
+	if resp.mappedAddr == nil {
+		return NATError, mappedAddr, errors.New("Server error: no mapped address."), fakeFullCone
 	}
 	if mappedAddr.IP() == resp.mappedAddr.IP() && mappedAddr.Port() == resp.mappedAddr.Port() {
 		// Perform test3 to see if the client can receive packet sent
@@ -156,8 +159,7 @@ func (c *Client) discover(conn net.PacketConn, addr *net.UDPAddr) (_ NATType, _ 
 			return NATPortRestricted, mappedAddr, nil, fakeFullCone
 		}
 		// Make sure IP is not changed, and port is changed.
-		if resp.serverAddr.IP() != caddr.IP.String() ||
-			resp.serverAddr.Port() == uint16(caddr.Port) {
+		if !addrCompare(resp.serverAddr, caddr, false, true) {
 			fakeFullCone = true
 		}
 		return NATRestricted, mappedAddr, nil, fakeFullCone
@@ -174,6 +176,9 @@ func (c *Client) behaviorTest(conn net.PacketConn, addr *net.UDPAddr) (*NATBehav
 	resp1, err := c.test(conn, addr)
 	if err != nil {
 		return nil, err
+	}
+	if resp1.mappedAddr == nil {
+		return nil, errors.New("Server error: no mapped address.")
 	}
 	// identical used to check if it is open Internet or not.
 	if resp1.identical {
@@ -198,6 +203,9 @@ func (c *Client) behaviorTest(conn net.PacketConn, addr *net.UDPAddr) (*NATBehav
 	if err != nil {
 		return nil, err
 	}
+	if resp2.mappedAddr == nil {
+		return nil, errors.New("Server error: no mapped address.")
+	}
 	if resp2.mappedAddr.IP() == resp1.mappedAddr.IP() &&
 		resp2.mappedAddr.Port() == resp1.mappedAddr.Port() {
 		natBehavior.MappingType = BehaviorTypeEndpoint
@@ -212,6 +220,9 @@ func (c *Client) behaviorTest(conn net.PacketConn, addr *net.UDPAddr) (*NATBehav
 		resp3, err := c.test(conn, tmpAddr)
 		if err != nil {
 			return nil, err
+		}
+		if resp3.mappedAddr == nil {
+			return nil, errors.New("Server error: no mapped address.")
 		}
 		if resp3.mappedAddr.IP() == resp2.mappedAddr.IP() &&
 			resp3.mappedAddr.Port() == resp2.mappedAddr.Port() {

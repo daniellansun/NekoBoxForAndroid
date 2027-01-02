@@ -44,11 +44,24 @@ func RegisterOutbound(registry *outbound.Registry) {
 
 var _ adapter.Outbound = (*Outbound)(nil)
 
+type juicityClient interface {
+	DialConn(ctx context.Context, destination M.Socksaddr) (net.Conn, error)
+	ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error)
+	CloseWithError(err error) error
+}
+
 type Outbound struct {
 	outbound.Adapter
 	logger logger.ContextLogger
-	client *juicity.Client
+	client juicityClient
 }
+
+var (
+	newSTDClient     = tls.NewSTDClient
+	newJuicityClient = func(options juicity.ClientOptions) (juicityClient, error) {
+		return juicity.NewClient(options)
+	}
+)
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options JuicityOutboundOptions) (adapter.Outbound, error) {
 	if options.TLS == nil || !options.TLS.Enabled {
@@ -62,10 +75,11 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	if err != nil {
 		return nil, err
 	}
-	if options.TLS.ALPN == nil { // not len(options.TLS.ALPN) > 0
-		options.TLS.ALPN = []string{"h3"}
+	tlsOptions := *options.TLS
+	if tlsOptions.ALPN == nil { // not len(options.TLS.ALPN) > 0
+		tlsOptions.ALPN = []string{"h3"}
 	}
-	tlsConfig, err := tls.NewSTDClient(ctx, options.Server, *options.TLS)
+	tlsConfig, err := newSTDClient(ctx, options.Server, tlsOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +88,13 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		if err != nil {
 			return nil, E.Cause(err, "decode pin cert sha256")
 		}
-		stdTLSConfig, _ := tlsConfig.Config()
+		stdTLSConfig, err := tlsConfig.Config()
+		if err != nil {
+			return nil, err
+		}
+		if stdTLSConfig == nil {
+			return nil, E.New("missing std tls config")
+		}
 		stdTLSConfig.VerifyPeerCertificate = func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
 			peerHash := certChainHash(rawCerts)
 			if !bytes.Equal(pinCertSha256, peerHash) {
@@ -88,7 +108,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	if err != nil {
 		return nil, err
 	}
-	client, err := juicity.NewClient(juicity.ClientOptions{
+	client, err := newJuicityClient(juicity.ClientOptions{
 		Context:       ctx,
 		Dialer:        outboundDialer,
 		ServerAddress: options.Build(),
@@ -139,21 +159,29 @@ func (o *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 
 // https://github.com/juicity/juicity/blob/412dbe43e091788c5464eb2d6e9c169bdf39f19c/cmd/client/run.go#L86-L96
 func tryDecodeBase64(raw string) ([]byte, error) {
-	var errors []error
+	var errs []error
 	decoders := []*base64.Encoding{base64.URLEncoding, base64.StdEncoding}
 	for _, decoder := range decoders {
 		decoded, err := decoder.DecodeString(raw)
-		if err == nil {
+		if err == nil && len(decoded) == sha256.Size {
 			return decoded, nil
 		}
-		errors = append(errors, err)
+		if err != nil {
+			errs = append(errs, err)
+		} else {
+			errs = append(errs, E.New("invalid pin cert sha256 length: ", len(decoded)))
+		}
 	}
 	decoded, err := hex.DecodeString(raw)
-	if err == nil {
+	if err == nil && len(decoded) == sha256.Size {
 		return decoded, nil
 	}
-	errors = append(errors, err)
-	return nil, E.Cause(E.Errors(errors...), "try decoding base64")
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		errs = append(errs, E.New("invalid pin cert sha256 length: ", len(decoded)))
+	}
+	return nil, E.Cause(E.Errors(errs...), "try decoding base64")
 }
 
 func certChainHash(rawCerts [][]byte) []byte {

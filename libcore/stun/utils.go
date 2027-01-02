@@ -18,33 +18,39 @@ import (
 	"net"
 )
 
-// Padding the length of the byte slice to multiple of 4.
+var (
+	resolveUDPAddr = net.ResolveUDPAddr
+	interfaceAddrs = net.InterfaceAddrs
+)
+
+// Padding the length of the byte slice to multiple of 4 without mutating the input slice.
 func padding(bytes []byte) []byte {
-	length := uint16(len(bytes))
-	return append(bytes, make([]byte, align(length)-length)...)
+	padded := make([]byte, align(len(bytes)))
+	copy(padded, bytes)
+	return padded
 }
 
-// Align the uint16 number to the smallest multiple of 4, which is larger than
-// or equal to the uint16 number.
-func align(n uint16) uint16 {
-	return (n + 3) & 0xfffc
+// Align the number to the smallest multiple of 4, which is larger than
+// or equal to the number.
+func align(n int) int {
+	return (n + 3) &^ 3
 }
 
 // isLocalAddress check if localRemote is a local address.
 func isLocalAddress(local, localRemote string) bool {
 	// Resolve the IP returned by the STUN server first.
-	localRemoteAddr, err := net.ResolveUDPAddr("udp", localRemote)
-	if err != nil {
+	localRemoteAddr, err := resolveUDPAddr("udp", localRemote)
+	if err != nil || localRemoteAddr.IP == nil {
 		return false
 	}
 	// Try comparing with the local address on the socket first, but only if
 	// it's actually specified.
-	addr, err := net.ResolveUDPAddr("udp", local)
+	addr, err := resolveUDPAddr("udp", local)
 	if err == nil && addr.IP != nil && !addr.IP.IsUnspecified() {
 		return addr.IP.Equal(localRemoteAddr.IP)
 	}
 	// Fallback to checking IPs of all interfaces
-	addrs, err := net.InterfaceAddrs()
+	addrs, err := interfaceAddrs()
 	if err != nil {
 		return false
 	}

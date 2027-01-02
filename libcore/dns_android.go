@@ -26,9 +26,7 @@ static int call_android_res_nresult(void* sym, int fd, int* rcode, uint8_t* resp
 import "C"
 
 import (
-	"context"
-	"errors"
-	"os"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -47,6 +45,7 @@ func init() {
 	defer C.free(unsafe.Pointer(symNameSend))
 	androidResNSendSym := C.dlsym(libHandle, symNameSend)
 	if androidResNSendSym == nil {
+		C.dlclose(libHandle)
 		return
 	}
 
@@ -54,61 +53,38 @@ func init() {
 	defer C.free(unsafe.Pointer(symNameResult))
 	androidResNResultSym := C.dlsym(libHandle, symNameResult)
 	if androidResNResultSym == nil {
+		C.dlclose(libHandle)
 		return
 	}
 
-	callAndroidResNSend := func(network uint64, msg []byte) (int, error) {
-		if len(msg) == 0 {
-			return 0, errors.New("empty payload")
-		}
-		msgPtr := (*C.uint8_t)(unsafe.Pointer(&msg[0]))
-		msgLen := C.size_t(len(msg))
-		ret := C.call_android_res_nsend(androidResNSendSym, C.uint64_t(network), msgPtr, msgLen, C.int(0))
-		return int(ret), nil
-	}
-
-	callAndroidResNResult := func(fd int, resp []byte) (int, int) {
-		if len(resp) == 0 {
-			return 0, 0
-		}
-		respPtr := (*C.uint8_t)(unsafe.Pointer(&resp[0]))
-		respLen := C.size_t(len(resp))
-		var rcode C.int
-		n := C.call_android_res_nresult(androidResNResultSym, C.int(fd), &rcode, respPtr, respLen)
-		return int(rcode), int(n)
+	ops := androidDNSOps{
+		resNSend: func(network uint64, msg []byte) int {
+			if len(msg) == 0 {
+				return -int(unix.EINVAL)
+			}
+			msgPtr := (*C.uint8_t)(unsafe.Pointer(&msg[0]))
+			msgLen := C.size_t(len(msg))
+			return int(C.call_android_res_nsend(androidResNSendSym, C.uint64_t(network), msgPtr, msgLen, C.int(0)))
+		},
+		resNResult: func(fd int, resp []byte) (int, int) {
+			if len(resp) == 0 {
+				return 0, -int(unix.EINVAL)
+			}
+			respPtr := (*C.uint8_t)(unsafe.Pointer(&resp[0]))
+			respLen := C.size_t(len(resp))
+			var rcode C.int
+			n := C.call_android_res_nresult(androidResNResultSym, C.int(fd), &rcode, respPtr, respLen)
+			return int(rcode), int(n)
+		},
+		pollFn:  unix.Poll,
+		closeFn: unix.Close,
+		nowFn:   time.Now,
+		timeout: androidDNSQueryTimeout,
+		bufSize: androidDNSResponseSize,
 	}
 
 	// set rawQueryFunc
 	rawQueryFunc = func(networkHandle int64, request []byte) ([]byte, error) {
-		fd, err := callAndroidResNSend(uint64(networkHandle), request)
-		if err != nil {
-			return nil, err
-		}
-		if fd < 0 {
-			return nil, unix.Errno(-fd)
-		}
-
-		// wait for response (timeout 5000 ms)
-		pfds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN | unix.POLLERR}}
-		nReady, err := unix.Poll(pfds, 5000)
-		if err != nil {
-			unix.Close(fd)
-			return nil, err
-		}
-		if nReady == 0 {
-			unix.Close(fd)
-			return nil, context.DeadlineExceeded
-		}
-
-		// read response into buffer
-		response := make([]byte, 8192)
-		_, n := callAndroidResNResult(fd, response)
-		if n < 0 {
-			return nil, unix.Errno(-n)
-		}
-		if n == 0 {
-			return nil, os.ErrInvalid
-		}
-		return response[:n], nil
+		return executeAndroidRawDNSQuery(ops, networkHandle, request)
 	}
 }

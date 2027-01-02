@@ -2,4 +2,6 @@
 
 package libcore
 
-func extractAssets() {}
+func extractAssets() {
+	return
+}

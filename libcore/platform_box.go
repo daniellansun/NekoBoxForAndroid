@@ -24,14 +24,24 @@ import (
 )
 
 var boxPlatformInterfaceInstance platform.Interface = &boxPlatformInterfaceWrapper{}
+var tunNew = tun.New
 
 type boxPlatformInterfaceWrapper struct{}
 
 func (w *boxPlatformInterfaceWrapper) ReadWIFIState() adapter.WIFIState {
-	state := strings.Split(intfBox.WIFIState(), ",")
+	if intfBox == nil {
+		return adapter.WIFIState{}
+	}
+	raw := intfBox.WIFIState()
+	idx := strings.LastIndex(raw, ",")
+	if idx < 0 {
+		return adapter.WIFIState{
+			SSID: raw,
+		}
+	}
 	return adapter.WIFIState{
-		SSID:  state[0],
-		BSSID: state[1],
+		SSID:  raw[:idx],
+		BSSID: raw[idx+1:],
 	}
 }
 
@@ -46,10 +56,13 @@ func (w *boxPlatformInterfaceWrapper) UsePlatformAutoDetectInterfaceControl() bo
 func (w *boxPlatformInterfaceWrapper) AutoDetectInterfaceControl(fd int) error {
 	// call protect_path
 	if !isBgProcess {
-		_ = sendFdToProtect(fd, "protect_path")
+		_ = sendFdToProtect(fd, protectSocketPath)
 		return nil
 	}
 	// bg process call VPNService
+	if intfBox == nil {
+		return nil
+	}
 	return intfBox.AutoDetectInterfaceControl(int32(fd))
 }
 
@@ -59,6 +72,9 @@ func (w *boxPlatformInterfaceWrapper) OpenTun(options *tun.Options, platformOpti
 	}
 	if len(options.IncludeAndroidUser) > 0 {
 		return nil, E.New("android: unsupported android_user option")
+	}
+	if intfBox == nil {
+		return nil, E.New("android: platform interface not initialized")
 	}
 	a, _ := json.Marshal(options)
 	b, _ := json.Marshal(platformOptions)
@@ -73,7 +89,12 @@ func (w *boxPlatformInterfaceWrapper) OpenTun(options *tun.Options, platformOpti
 	}
 	//
 	options.FileDescriptor = int(tunFd)
-	return tun.New(*options)
+	t, err := tunNew(*options)
+	if err != nil {
+		_ = syscall.Close(tunFd)
+		return nil, err
+	}
+	return t, nil
 }
 
 func (w *boxPlatformInterfaceWrapper) CloseTun() error {
@@ -136,13 +157,19 @@ func (w *boxPlatformInterfaceWrapper) FindProcessInfo(ctx context.Context, netwo
 		default:
 			return nil, E.New("unknown network: ", network)
 		}
+		if intfBox == nil {
+			return nil, E.New("android: platform interface not initialized")
+		}
 		var err error
 		uid, err = intfBox.FindConnectionOwner(ipProtocol, source.Addr().String(), int32(source.Port()), destination.Addr().String(), int32(destination.Port()))
 		if err != nil {
 			return nil, err
 		}
 	}
-	packageName, _ := intfBox.PackageNameByUid(uid)
+	var packageName string
+	if intfBox != nil {
+		packageName, _ = intfBox.PackageNameByUid(uid)
+	}
 	return &process.Info{UserId: uid, PackageName: packageName}, nil
 }
 
@@ -171,5 +198,7 @@ func (w *boxPlatformLogWriterWrapper) WriteMessage(level uint8, message string) 
 	if !strings.HasSuffix(message, "\n") {
 		message += "\n"
 	}
-	neko_log.LogWriter.Write([]byte(message))
+	if neko_log.LogWriter != nil {
+		_, _ = neko_log.LogWriter.Write([]byte(message))
+	}
 }

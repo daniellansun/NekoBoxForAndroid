@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -36,6 +35,10 @@ func Unxz(archive string, path string) error {
 	return closeErr
 }
 
+const defaultMaxUnzipBytes int64 = 512 << 20 // 512 MiB
+
+var maxUnzipBytes = defaultMaxUnzipBytes
+
 func Unzip(archive string, path string) error {
 	r, err := zip.OpenReader(archive)
 	if err != nil {
@@ -48,10 +51,15 @@ func Unzip(archive string, path string) error {
 		return err
 	}
 
+	var totalWritten int64
 	for _, file := range r.File {
 		filePath, err := zipEntryPath(path, file.Name)
 		if err != nil {
 			return err
+		}
+
+		if file.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("zip entry %q is a symlink", file.Name)
 		}
 
 		if file.FileInfo().IsDir() {
@@ -62,22 +70,31 @@ func Unzip(archive string, path string) error {
 			continue
 		}
 
-		newFile, err := os.Create(filePath)
-		if err != nil {
-			return err
-		}
-
 		zipFile, err := file.Open()
 		if err != nil {
-			newFile.Close()
 			return err
 		}
 
-		var errs error
-		_, err = io.Copy(newFile, zipFile)
-		errs = E.Errors(errs, err)
-		errs = E.Errors(errs, common.Close(zipFile, newFile))
+		if err = os.MkdirAll(filepath.Dir(filePath), os.ModePerm); err != nil {
+			_ = zipFile.Close()
+			return err
+		}
+
+		newFile, err := os.Create(filePath)
+		if err != nil {
+			_ = zipFile.Close()
+			return err
+		}
+
+		remaining := maxUnzipBytes - totalWritten
+		n, copyErr := io.Copy(newFile, io.LimitReader(zipFile, remaining+1))
+		totalWritten += n
+		if copyErr == nil && totalWritten > maxUnzipBytes {
+			copyErr = fmt.Errorf("unzip size exceeds limit of %d bytes", maxUnzipBytes)
+		}
+		errs := E.Errors(copyErr, common.Close(zipFile, newFile))
 		if errs != nil {
+			_ = os.Remove(filePath)
 			return errs
 		}
 	}
@@ -85,16 +102,10 @@ func Unzip(archive string, path string) error {
 	return nil
 }
 
-// zipEntryPath rejects absolute names and ".." so an archive cannot write outside root.
+// zipEntryPath rejects empty, absolute, and parent-traversing names so an archive cannot write outside root.
 func zipEntryPath(root, name string) (string, error) {
-	if name == "" || filepath.IsAbs(name) {
+	if !filepath.IsLocal(name) {
 		return "", fmt.Errorf("zip entry %q escapes destination", name)
 	}
-	cleanedRoot := filepath.Clean(root)
-	target := filepath.Join(cleanedRoot, name)
-	rel, err := filepath.Rel(cleanedRoot, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("zip entry %q escapes destination", name)
-	}
-	return target, nil
+	return filepath.Join(filepath.Clean(root), name), nil
 }

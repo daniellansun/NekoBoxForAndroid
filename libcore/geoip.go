@@ -24,21 +24,22 @@ func (g *geoip) Open(path string) error {
 
 func (g *geoip) Rules(countryCode string) ([]option.HeadlessRule, error) {
 	networks := g.geoipReader.Networks(maxminddb.SkipAliasedNetworks)
-	countryMap := make(map[string][]*net.IPNet)
 	var (
-		ipNet           *net.IPNet
+		ipNets          []*net.IPNet
 		nextCountryCode string
-		err             error
 	)
 	for networks.Next() {
-		ipNet, err = networks.Network(&nextCountryCode)
+		ipNet, err := networks.Network(&nextCountryCode)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get network: %w", err)
 		}
-		countryMap[nextCountryCode] = append(countryMap[nextCountryCode], ipNet)
+		if strings.EqualFold(nextCountryCode, countryCode) {
+			ipNets = append(ipNets, ipNet)
+		}
 	}
-
-	ipNets := countryMap[strings.ToLower(countryCode)]
+	if err := networks.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate networks: %w", err)
+	}
 
 	if len(ipNets) == 0 {
 		return nil, fmt.Errorf("no networks found for country code: %s", countryCode)
